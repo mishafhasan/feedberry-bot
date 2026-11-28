@@ -42,6 +42,8 @@ const answer = (payload: unknown, quality?: string, id = '42') => {
     cover?: string;
     picker?: Array<{ type: string; url: string; thumb?: string }>;
     filename?: string;
+    type?: string;
+    fileMetadata?: { title?: string; translated?: boolean };
     error?: string;
   }>;
 };
@@ -73,10 +75,12 @@ test('syndication: a focal photo keeps the quoted clip beside it', async () => {
   assert.ok(media.picker?.every((item) => typeof item.thumb === 'string'), 'every item carries its poster');
 });
 
-test('syndication: a post with no media anywhere is an empty answer, never a throw', async () => {
+test('syndication: a post with no media anywhere keeps its words as a text-only result', async () => {
   const media = await answer({ text: 'just words' });
 
-  assert.equal(media.error, 'fetch.empty');
+  assert.equal(media.error, undefined);
+  assert.equal(media.type, 'text');
+  assert.equal(media.fileMetadata?.title, 'just words');
 });
 
 test('renditions: a 9:16 clip answers the 1080 rung with 1080x1920', async () => {
@@ -111,19 +115,33 @@ test('graphql: a signed-in read keeps the quoted clip beside the focal photo', a
   const quoted = { __typename: 'Tweet', legacy: { extended_entities: { media: [clip(['https://video.twimg.com/amplify_video/1/vid/avc1/480x270/a.mp4'])] } } };
   const tweet = {
     __typename: 'Tweet',
-    legacy: { extended_entities: { media: [{ type: 'photo', media_url_https: PHOTO }] } },
+    legacy: {
+      full_text: 'نص المصدر',
+      extended_entities: { media: [{ type: 'photo', media_url_https: PHOTO }] },
+    },
+    grok_translated_post_with_availability: {
+      is_available: true,
+      data: { destination_language: 'en', translation: 'English source text' },
+    },
     quoted_status_result: { result: quoted },
   };
+  let translatedPostRequested = false;
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url.includes('/guest/activate.json')) return json({ guest_token: 'guest' });
-    if (url.includes('api.x.com/graphql')) return json(thread(tweet));
+    if (url.includes('api.x.com/graphql')) {
+      const features = JSON.parse(new URL(url).searchParams.get('features') ?? '{}') as { responsive_web_grok_show_grok_translated_post?: boolean };
+      translatedPostRequested = features.responsive_web_grok_show_grok_translated_post === true;
+      return json(thread(tweet));
+    }
     throw new Error(`unexpected fetch ${url}`);
   }) as typeof fetch;
 
-  const media = await call('42') as { picker?: Array<{ type: string }> };
+  const media = await call('42') as { picker?: Array<{ type: string }>; fileMetadata?: { title?: string; translated?: boolean } };
 
   assert.deepEqual(media.picker?.map((item) => item.type), ['photo', 'video'], 'a signed-in request reaches the graphql route, so it must read the quote too');
+  assert.equal(translatedPostRequested, true, 'the GraphQL request asks X for its translated post');
+  assert.deepEqual(media.fileMetadata, { title: 'English source text', translated: true }, 'the translated caption travels with the media');
 });
 
 test('a merged item with no playable variant is dropped, not fatal', async () => {

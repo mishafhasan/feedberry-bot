@@ -51,6 +51,9 @@ interface Post {
   feed?: { url: string; itemUrl: string; photo: string; photos?: string[]; publishedAt: number; summary?: string };
   /** What the extractor answers for the post link, per quality rung. */
   resolve: (quality?: string) => MediaItem[];
+  /** A translated extractor title, when X supplied one. */
+  engineTitle?: string;
+  translated?: boolean;
   /** Poster the extractor states, when it states one. */
   poster?: string;
   /** A page the adapters read instead of a bare card (a YouTube community post). */
@@ -65,7 +68,7 @@ interface Post {
 function engineOf(post: Post, calls: { downloads: string[]; sizes: number[] }): MediaEngine {
   return {
     async resolve(_url, _signal, quality) {
-      return { items: post.resolve(quality), title: post.title, artist: post.artist, publishedAt: post.publishedAt };
+      return { items: post.resolve(quality), title: post.engineTitle ?? post.title, artist: post.artist, publishedAt: post.publishedAt, ...(post.translated ? { translated: true } : {}) };
     },
     async size(item) {
       return post.sizes?.[item.url] ?? null;
@@ -496,6 +499,47 @@ const cases: Array<{ name: string; post: Post; expect: (result: Result) => void 
     expect: (result) => {
       assert.equal(result.media, 2, 'the album, never the page\'s single picture');
       assert.equal(result.labels, 0, 'nothing to link');
+    },
+  },
+  {
+    name: '(n) a translated X caption replaces the Arabic feed text in both doors',
+    post: {
+      platform: 'x',
+      link: 'https://x.com/llvx0i1/status/2126373166536900984',
+      title: 'وش سالفة هالسنة مع افلام الرعب؟',
+      summary: 'وش سالفة هالسنة مع افلام الرعب؟',
+      text: 'وش سالفة هالسنة مع افلام الرعب؟',
+      engineTitle: 'What’s with horror movies this year?',
+      translated: true,
+      artist: '@llvx0i1',
+      publishedAt: Date.UTC(2026, 10, 13, 18, 0),
+      resolve: () => [{ kind: 'photo', url: 'https://cdn.test/x-translated.jpg', picker: false }],
+      sizes: { 'https://cdn.test/x-translated.jpg': 2048 },
+    },
+    expect: (result) => {
+      assert.equal(result.media, 1, 'the post media still ships');
+      assert.match(result.html, /<blockquote expandable>What’s with horror movies this year\?<\/blockquote>/);
+      assert.doesNotMatch(result.html, /وش سالفة هالسنة/, 'the source-language caption is not printed beside the translation');
+    },
+  },
+  {
+    name: '(o) a translated words-only X post is delivered in both doors',
+    post: {
+      platform: 'x',
+      link: 'https://x.com/llvx0i1/status/2126373166536900985',
+      title: 'وش سالفة هالسنة مع افلام الرعب؟',
+      summary: 'وش سالفة هالسنة مع افلام الرعب؟',
+      text: 'وش سالفة هالسنة مع افلام الرعب؟',
+      engineTitle: 'What’s with horror movies this year?',
+      translated: true,
+      artist: '@llvx0i1',
+      publishedAt: Date.UTC(2026, 10, 13, 19, 0),
+      resolve: () => [],
+    },
+    expect: (result) => {
+      assert.equal(result.media, 0, 'no media is invented for a words-only post');
+      assert.match(result.html, /<blockquote expandable>What’s with horror movies this year\?<\/blockquote>/);
+      assert.doesNotMatch(result.html, /وش سالفة هالسنة/, 'only the translation reaches the reader');
     },
   },
 ];

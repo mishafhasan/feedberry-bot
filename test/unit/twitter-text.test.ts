@@ -34,6 +34,38 @@ test('tweet text: a long-form note overrides the 280-character cut', () => {
   assert.equal(tweetText(thread, '42'), 'The whole long post, in full.');
 });
 
+test('tweet text: an available English translation overrides the note and source text', () => {
+  const thread = graphql({
+    __typename: 'Tweet',
+    legacy: { full_text: 'نص المصدر' },
+    note_tweet: { note_tweet_results: { result: { text: 'النص الكامل' } } },
+    grok_translated_post_with_availability: {
+      is_available: true,
+      data: { destination_language: 'en', translation: 'The full English translation.' },
+    },
+  });
+  assert.equal(tweetText(thread, '42'), 'The full English translation.');
+});
+
+test('tweet text: an unavailable or non-English translation keeps the source text', () => {
+  const result = {
+    __typename: 'Tweet',
+    legacy: { full_text: 'Source text' },
+    grok_translated_post_with_availability: {
+      is_available: false,
+      data: { destination_language: 'en', translation: 'Must not be used' },
+    },
+  };
+  assert.equal(tweetText(graphql(result), '42'), 'Source text');
+  assert.equal(tweetText(graphql({
+    ...result,
+    grok_translated_post_with_availability: {
+      is_available: true,
+      data: { destination_language: 'ar', translation: 'ليست الإنجليزية' },
+    },
+  }), '42'), 'Source text');
+});
+
 test('tweet text: a visibility wrapper is unwrapped', () => {
   const thread = graphql({ __typename: 'TweetWithVisibilityResults', tweet: { legacy: { full_text: 'Wrapped text' } } });
   assert.equal(tweetText(thread, '42'), 'Wrapped text');

@@ -65,6 +65,18 @@ test('delivery: a title cut with an HTML entity is still the body\'s opening', (
   assert.doesNotMatch(caption, /hellip/, 'the entity does not reach the caption');
 });
 
+test('delivery: a translated X caption replaces the source-language title and body', () => {
+  const plan = renderPost(post('نص المصدر', 'نص المصدر'), 'photo', [photo], {
+    platform: 'x',
+    sourceTitle: 'creator',
+    translatedText: 'English post text',
+  });
+  const caption = plan.kind === 'rich' ? plan.html : '';
+
+  assert.match(caption, /<blockquote expandable>English post text<\/blockquote>/);
+  assert.doesNotMatch(caption, /نص المصدر/, 'the reader sees one language, not both');
+});
+
 test('delivery: a parsed multi-paragraph post is printed once, with its paragraphs', () => {
   const rss =
     '<rss version="2.0"><channel><title>t</title><item><guid>g2</guid><link>https://www.instagram.com/p/DfJ2075AGx3/</link>' +
