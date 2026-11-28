@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { resolve } from '../../cobalt-engine/index.js';
 import { parseFacebookPost, postResult } from '../../cobalt-engine/src/platforms/facebook.js';
+import { extract, normalizeURL } from '../../cobalt-engine/src/links.js';
 
 const PFBID = 'pfbid0Kjy9DPFqearmV5mnfBU5gcsBnsckCeZ34w9DQKFP67ShWcFW131SwvzwPQzpWBcql';
 const POST_ID = '1668138432022246';
@@ -128,4 +130,58 @@ test('Facebook post: a text-only post has no media to hand over', () => {
 test('Facebook post: a document without post data is null, never an empty post', () => {
   assert.equal(parseFacebookPost('<html><head><meta property="og:url" content="https://www.facebook.com/login/"/></head></html>'), null);
   assert.ok(parseFacebookPost(page(null, storyCopy({ attachments: album('https://cdn.test/a.jpg?oh=sig') }))), 'a document without og:url still yields its one story');
+});
+
+test('Facebook group permalink: the engine matches the group and post ids', () => {
+  const matched = extract(normalizeURL('https://www.facebook.com/groups/1616904122644600/permalink/1758938085107869/#'));
+  assert.equal(matched.error, undefined);
+  assert.equal(matched.host, 'facebook');
+  assert.equal(matched.patternMatch.groupId, '1616904122644600');
+  assert.equal(matched.patternMatch.postId, '1758938085107869');
+});
+
+test('Facebook group permalink: the extractor fetches that URL and returns the whole album', async (t) => {
+  const originalFetch = globalThis.fetch;
+  const requested: string[] = [];
+  const html = page(POST_ID, storyCopy({
+    message: { __typename: 'TextWithEntities', text: 'Group caption' },
+    attachments: album('https://cdn.test/group-1.jpg?oh=sig', 'https://cdn.test/group-2.jpg?oh=sig'),
+  }));
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    requested.push(String(input));
+    return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await resolve(`https://www.facebook.com/groups/1616904122644600/permalink/${POST_ID}/#`) as Record<string, any>;
+  assert.deepEqual(requested, [`https://www.facebook.com/groups/1616904122644600/permalink/${POST_ID}`]);
+  assert.deepEqual(result.picker.map((item: { url: string }) => item.url), ['https://cdn.test/group-1.jpg?oh=sig', 'https://cdn.test/group-2.jpg?oh=sig']);
+  assert.equal(result.metadata.title, 'Group caption');
+});
+
+test('Facebook share link: the redirected post JSON supplies every photo and video', async (t) => {
+  const originalFetch = globalThis.fetch;
+  const requested: string[] = [];
+  const clip = 'https://video.fbcdn.net/group-clip.mp4?oh=sig';
+  const html = page(POST_ID, storyCopy({
+    message: { __typename: 'TextWithEntities', text: 'Shared caption' },
+    attachments: [
+      ...album('https://cdn.test/shared-1.jpg?oh=sig', 'https://cdn.test/shared-2.jpg?oh=sig'),
+      { styles: { attachment: { media: { __typename: 'Video', videoDeliveryLegacyFields: { browser_native_hd_url: clip } } } } },
+    ],
+  }));
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    requested.push(String(input));
+    return new Response(html, { status: 200, headers: { 'content-type': 'text/html' } });
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const result = await resolve('https://www.facebook.com/share/p/1WQ3hxMGST/') as Record<string, any>;
+  assert.deepEqual(requested, ['https://www.facebook.com/share/p/1WQ3hxMGST']);
+  assert.deepEqual(result.picker.map((item: { type: string; url: string }) => [item.type, item.url]), [
+    ['photo', 'https://cdn.test/shared-1.jpg?oh=sig'],
+    ['photo', 'https://cdn.test/shared-2.jpg?oh=sig'],
+    ['video', clip],
+  ]);
+  assert.equal(result.metadata.title, 'Shared caption');
 });

@@ -16,6 +16,7 @@ export const services = {
     facebook: {
         patterns: [
             "_shortLink/:shortLink",
+            "groups/:groupId/permalink/:postId",
             ":username/posts/:postId",
             ":username/videos/:caption/:id",
             ":username/videos/:id",
@@ -141,7 +142,7 @@ export const testers = {
         pattern.id?.length <= 20 && !pattern.shareType ||
         pattern.id?.length <= 20 && pattern.shareType?.length === 1 ||
         pattern.photoId?.length <= 100 ||
-        pattern.postId?.length <= 80,
+        pattern.postId?.length <= 80 && (pattern.groupId === undefined || pattern.groupId.length <= 64),
 
     "instagram": pattern =>
         pattern.postId?.length <= 48 ||

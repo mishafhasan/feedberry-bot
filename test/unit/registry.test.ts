@@ -115,6 +115,16 @@ test('M12 registry: page-scoped Facebook videos, photos and watch links are post
   assert.equal(detectSource('https://fb.watch/xY9zAbC12/', opts).strategy, 'single_post', 'the short host is a post too');
 });
 
+test('M32 registry: a Facebook group permalink is a post, never a groups page source', () => {
+  const link = 'https://www.facebook.com/groups/1616904122644600/permalink/1758938085107869/#';
+  const ref = detectSource(link, opts);
+  assert.equal(ref.platform, 'facebook');
+  assert.equal(ref.strategy, 'single_post');
+  assert.equal(ref.externalId, '1758938085107869');
+  assert.equal(ref.canonicalUrl, 'https://facebook.com/groups/1616904122644600/permalink/1758938085107869');
+  assert.deepEqual(classifyLink(link, opts), { kind: 'post', profileUrl: null }, 'no group feed is offered without a verified route');
+});
+
 test('M12 registry: Snapchat spotlight share links and Tumblr post links are posts', () => {
   const snap = detectSource('https://www.snapchat.com/@klipz96/spotlight/W7_EDlXWTBiXAEEniNoMPwAAYc3ZwZXdmdHdmAZGAhOJfAZGAhNupAAAAAQ', opts);
   assert.equal(snap.platform, 'snapchat');

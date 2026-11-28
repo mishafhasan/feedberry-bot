@@ -209,9 +209,10 @@ export const postResult = (post, id) => {
     };
 }
 
-const getPost = async ({ username, postId, dispatcher }) => {
+const getPost = async ({ username, groupId, postId, dispatcher }) => {
     const cookie = getCookie('facebook');
-    const res = await fetch(`https://www.facebook.com/${username}/posts/${postId}`, {
+    const path = groupId ? `groups/${groupId}/permalink/${postId}` : `${username}/posts/${postId}`;
+    const res = await fetch(`https://www.facebook.com/${path}`, {
         headers: {
             ...headers,
             // A permalink is a page navigation, and the document is the one that carries the post.
@@ -229,9 +230,9 @@ const getPost = async ({ username, postId, dispatcher }) => {
     return postResult(post, postId);
 }
 
-export default async function({ id, shareType, shortLink, photoId, postId, username, dispatcher }) {
+export default async function({ id, shareType, shortLink, photoId, postId, username, groupId, dispatcher }) {
     if (photoId) return getPhoto(photoId, dispatcher);
-    if (postId) return getPost({ username, postId, dispatcher });
+    if (postId) return getPost({ username, groupId, postId, dispatcher });
 
     let url = `https://www.facebook.com/reel/${id}`;
 
@@ -244,6 +245,12 @@ export default async function({ id, shareType, shortLink, photoId, postId, usern
 
     if (!html && shortLink) return { error: "fetch.short_link" }
     if (!html) return { error: "fetch.fail" };
+
+    // A share link redirects to the post document; its JSON carries the whole album.
+    if (shareType) {
+        const post = parseFacebookPost(html);
+        if (post?.media.length) return postResult(post, id);
+    }
 
     const urls = [];
     const hd = html.match('"browser_native_hd_url":(".*?")');
