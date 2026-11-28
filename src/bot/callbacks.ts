@@ -1124,7 +1124,6 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
         // A video page is too heavy for the page budget; oEmbed names its channel in a fraction of it.
         channel = await youtubeChannelOf(deps.http, ref.canonicalUrl);
         const engineText = resolved?.title?.trim() || null;
-        const text = (ref.platform === 'x' ? await xFullText(deps.http, ref.canonicalUrl) : null) ?? engineText ?? meta.text;
         engineAuthor = resolved?.artist?.trim() || null;
         // The page names the account as it prints it; then the extractor, then the account the link names.
         const owner = profileOfPost(ref.canonicalUrl) ?? (meta.url === null ? null : profileOfPost(meta.url));
@@ -1139,6 +1138,8 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
         const own = resolvedAt !== null && meta.publishedAt !== null && !missingMedia && !thinMedia
           ? null
           : await feedItemOf(deps, ref, engineAuthor ?? (owner === null ? null : nameOf(owner)));
+        // RSSHub keeps the caption's paragraphs; the page's social card flattens them and adds counters.
+        const text = (ref.platform === 'x' ? await xFullText(deps.http, ref.canonicalUrl) : null) ?? engineText ?? own?.item.summary ?? meta.text;
         // The feed's own photos are the media when the extractor is walled or thin, exactly as the
         // schedule decides it; a clip the extractor did find is never replaced (R14).
         const fromFeed = MEDIA_FROM_FEED.has(ref.platform) ? feedPhotos(own?.item.media ?? []) : [];

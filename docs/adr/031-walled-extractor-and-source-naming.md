@@ -52,7 +52,7 @@ each, and every one of them was a place where two doors or two names disagreed.
   feed's photos. A short `/p/<id>` permalink names no account, so `pageMeta` also reads `og:url`; its
   canonical `<user>/p/<id>` URL supplies the profile only when the pasted link cannot. If RSSHub's
   signed photo URL is refused by the CDN, stage 5 falls back to the page's accessible `og:image`, but
-  only after the feed or extractor proved the post had photo media. It also supplies the date and the
+  only after the feed or extractor proved the post had photo media. It also supplies the caption, date and
   account title the feed prints, so the two doors render the same header for the same post (ADR-028's
   parity, extended to a *failed* resolve).
 - **A one-segment listing word is a source.** `isListingUrl` adds `popular`, `trending`, `latest`,
