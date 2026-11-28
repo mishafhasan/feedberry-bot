@@ -1139,7 +1139,8 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
           ? null
           : await feedItemOf(deps, ref, engineAuthor ?? (owner === null ? null : nameOf(owner)));
         // RSSHub keeps the caption's paragraphs; the page card also embeds it, with the same breaks.
-        const text = (ref.platform === 'x' ? await xFullText(deps.http, ref.canonicalUrl) : null) ?? engineText ?? own?.item.summary ?? (ref.platform === 'instagram' ? meta.caption : null) ?? meta.text;
+        const translatedText = ref.platform === 'x' && resolved?.translated === true ? engineText : null;
+        const text = translatedText ?? (ref.platform === 'x' ? await xFullText(deps.http, ref.canonicalUrl) : null) ?? engineText ?? own?.item.summary ?? (ref.platform === 'instagram' ? meta.caption : null) ?? meta.text;
         // The feed's own photos are the media when the extractor is walled or thin, exactly as the
         // schedule decides it; a clip the extractor did find is never replaced (R14).
         const fromFeed = MEDIA_FROM_FEED.has(ref.platform) ? feedPhotos(own?.item.media ?? []) : [];

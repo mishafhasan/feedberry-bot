@@ -31,7 +31,7 @@ import { effectiveKeywords, passesFilter } from './keyword-filter.ts';
 import { planArticle } from './article-plan.ts';
 import { unseenItems, uniqueItems } from './dedupe.ts';
 import { EXTRACT_BUDGET_MS, ladderFor, mediaSignal, prepareMedia, withPosters, type MediaFailure } from './prepare-media.ts';
-import { renderPost } from './render-post.ts';
+import { renderPost, type RenderExtras } from './render-post.ts';
 import { pageOfPost, withReadMore } from './read-more.ts';
 import { LONG_VIDEO_SEC, MAX_UPLOAD_BYTES } from '../render/video.ts';
 import { deliver } from './deliver-post.ts';
@@ -254,6 +254,7 @@ async function planForDelivery(deps: RunDeps, post: NonNullable<ReturnType<typeo
 
   let items: MediaItem[] = [];
   let engineTitle: string | null = null;
+  let engineTranslated = false;
   // ADR-026/028: a community post is a page, not a media file. Resolving it only answers with the
   // page's own images, which the feed never carried and the paste door never asks for.
   const youtubePost = youtubeKindOf(post.url) === 'post';
@@ -265,6 +266,7 @@ async function planForDelivery(deps: RunDeps, post: NonNullable<ReturnType<typeo
         items = resolved.items;
         // The feed often ships an empty title; the engine fetched one anyway, so keep it.
         engineTitle = resolved.title?.trim() || null;
+        engineTranslated = resolved.translated === true;
         if (items.length > 0 || !signal.aborted || attempt === 1) break;
         log('warn', 'media_resolve_retry', { post: post.id, reason: 'extraction budget expired' });
       } catch (err) {
@@ -288,6 +290,8 @@ async function planForDelivery(deps: RunDeps, post: NonNullable<ReturnType<typeo
   // A feed that ships media only (X/Twitter, TikTok) leaves the caption to the page's own words.
   const hasFeedText = payload.title !== '' || (payload.summary ?? '') !== '';
   const titleFallback = engineTitle ?? (hasFeedText || !post.url ? null : await pageText(deps.http, post.url));
+  const translatedText = platform === 'x' && engineTranslated ? engineTitle : null;
+  const renderExtras: RenderExtras = { platform, sourceTitle, titleFallback, tz, ...(translatedText ? { translatedText } : {}) };
   const posterOf = async (): Promise<string | null> => (post.url === null ? null : (await pageMeta(deps.http, post.url)).image);
   if (items.length === 0) {
     // Instagram's post card is its own picture; the schedule may use it after a feed with no media.
@@ -295,7 +299,7 @@ async function planForDelivery(deps: RunDeps, post: NonNullable<ReturnType<typeo
       ? await prepareMedia(deps.media, [], dir, { maxMb: deps.cfg.limits.maxDownloadMb, poster: posterOf, posterIsPostMedia: true })
       : [];
     const linked = await withPosters(deps.media, videoLinks, dir, { poster: posterOf });
-    return renderPost(post, kind, [...pagePhoto, ...videoLinks, ...linked], { platform, sourceTitle, titleFallback, tz });
+    return renderPost(post, kind, [...pagePhoto, ...videoLinks, ...linked], renderExtras);
   }
 
   let files;
@@ -312,7 +316,7 @@ async function planForDelivery(deps: RunDeps, post: NonNullable<ReturnType<typeo
     // Too large is a silent success path: the post ships as a link, not as a failure (ADR-012).
     // A linked video still ships: its URL has left the post text, so this is the only copy of it.
     log('warn', 'media_download_failed', { post: post.id, code: isCoded(err) ? err.code : 'unknown' });
-    return renderPost(post, 'link_only', videoLinks, { platform, sourceTitle, titleFallback, tz });
+    return renderPost(post, 'link_only', videoLinks, renderExtras);
   }
 
   // ADR-023: a non-RSS post ships as one rich message — the duration rule and stand-in frames below
@@ -320,29 +324,29 @@ async function planForDelivery(deps: RunDeps, post: NonNullable<ReturnType<typeo
   if (platform !== 'rss') {
     // A community post's linked clip is built outside stage 5, so its poster is added here.
     const linked = await withPosters(deps.media, [...files, ...videoLinks], dir, { poster: posterOf });
-    return renderPost(post, kind, [...files, ...videoLinks, ...linked], { platform, sourceTitle, titleFallback, tz });
+    return renderPost(post, kind, [...files, ...videoLinks, ...linked], renderExtras);
   }
 
   if (kind !== 'video') {
     // R15: an oversized video cannot ride in the album, so a frame rides in its place.
     if (kind === 'album') files.push(...(await standInFrames(files, dir, deps.thumbnail)));
-    return renderPost(post, kind, files, { platform, sourceTitle, titleFallback, tz });
+    return renderPost(post, kind, files, renderExtras);
   }
 
   const video = files[0];
-  if (!video) return renderPost(post, 'link_only', [], { platform, sourceTitle, titleFallback, tz });
+  if (!video) return renderPost(post, 'link_only', [], renderExtras);
 
   // §8.6: ffprobe, then the feed's hint, then unknown (R9 keeps the size rule).
   const durationSec = (video.path === '' ? null : await probeDuration(video.path)) ?? items[0]?.durationSec ?? null;
 
   // Only a clip that cannot be uploaded needs a preview; anything else stays a plain video.
   const needsPreview = video.size > MAX_UPLOAD_BYTES || (durationSec !== null && durationSec >= LONG_VIDEO_SEC);
-  if (!needsPreview) return renderPost(post, kind, files, { durationSec, platform, sourceTitle, titleFallback, tz });
+  if (!needsPreview) return renderPost(post, kind, files, { ...renderExtras, durationSec });
 
   // The platform poster the feed already carries beats a frame grab; ffmpeg is the fallback.
   const poster = payload.media.find((item) => item.type === 'photo')?.url ?? null;
   const thumbnail = poster ?? (await deps.thumbnail(video.path, dir));
-  return renderPost(post, kind, files, { durationSec, thumbnail, thumbnailRemote: poster !== null, platform, sourceTitle, titleFallback, tz });
+  return renderPost(post, kind, files, { ...renderExtras, durationSec, thumbnail, thumbnailRemote: poster !== null });
 }
 
 /**

@@ -20,6 +20,8 @@ export interface MediaItem {
 export interface ResolvedMedia {
   items: MediaItem[];
   title: string | null;
+  /** true when the platform supplied a translated title instead of the source-language text. */
+  translated?: boolean;
   /** Who posted it (account or channel), when the extractor names one. */
   artist: string | null;
   /** When it went out (epoch ms), when the platform states it; the page may know it otherwise. */
@@ -54,22 +56,23 @@ export const cobaltEngine: MediaEngine = {
   async resolve(url, signal, quality) {
     const res = await resolve(url, { signal, ...(quality !== undefined && { quality }) });
     if (res.status !== 'ok') throw new Coded(errorCode(res.error?.code), res.error?.code);
+    const translated = res.metadata?.translated === true ? { translated: true } : {};
 
     if (res.picker?.length) {
       const items = pickerItems(res.picker, res.headers);
       if (items.length === 0) throw new Coded(E.NO_MEDIA, 'picker without playable items');
-      return { items, title: res.metadata?.title ?? null, artist: res.metadata?.artist ?? null, publishedAt: res.metadata?.publishedAt ?? null };
+      return { items, title: res.metadata?.title ?? null, artist: res.metadata?.artist ?? null, publishedAt: res.metadata?.publishedAt ?? null, ...translated };
     }
 
     const kind = (res.type && KIND[res.type]) || undefined;
     const first = res.urls?.[0];
     // A words-only post (a Tumblr text post) resolves with no media but with its text: keep the words.
-    if (!first && res.metadata?.title) return { items: [], title: res.metadata.title, artist: res.metadata.artist ?? null, publishedAt: res.metadata?.publishedAt ?? null };
+    if (!first && res.metadata?.title) return { items: [], title: res.metadata.title, artist: res.metadata.artist ?? null, publishedAt: res.metadata?.publishedAt ?? null, ...translated };
     if (!kind || !first) throw new Coded(E.NO_MEDIA, `type ${res.type ?? 'unknown'}`);
     // A merged result (YouTube, TikTok) is video + audio; dropping the second URL shipped a silent file.
     const audio = res.urls?.[1];
     const cover = httpOnly(res.cover) ? res.cover : null;
-    return { items: [{ kind, url: first, picker: false, ...(kind === 'video' && audio && { audio }), ...(cover !== null && { poster: cover }), headers: res.headers }], title: res.metadata?.title ?? null, artist: res.metadata?.artist ?? null, publishedAt: res.metadata?.publishedAt ?? null };
+    return { items: [{ kind, url: first, picker: false, ...(kind === 'video' && audio && { audio }), ...(cover !== null && { poster: cover }), headers: res.headers }], title: res.metadata?.title ?? null, artist: res.metadata?.artist ?? null, publishedAt: res.metadata?.publishedAt ?? null, ...translated };
   },
 
   async download(item, dir, signal, maxBytes) {

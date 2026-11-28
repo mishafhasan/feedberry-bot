@@ -22,6 +22,8 @@ export interface RenderExtras {
   tz?: string;
   /** Used when the feed carried no title; the media engine usually knows one. */
   titleFallback?: string | null;
+  /** A platform-supplied translation replaces both the feed title and its source-language body. */
+  translatedText?: string | null;
 }
 
 /** Stage 6 (R1/R2/R3/R5/R6-R9/R10/R11/R14/R15). Stage 7 owns splitting and the reply chain. */
@@ -174,10 +176,10 @@ function bodyOf(post: PostRow, extras: RenderExtras): string {
 }
 
 /** The post's own words — title and body, de-duplicated — without the source header. */
-export function bodyParts(post: PostRow, extras: Pick<RenderExtras, 'titleFallback'> = {}): string[] {
+export function bodyParts(post: PostRow, extras: Pick<RenderExtras, 'titleFallback' | 'translatedText'> = {}): string[] {
   const payload = payloadOf(post.payload_json);
-  const title = payload.title || extras.titleFallback || '';
-  const summary = payload.summary ?? '';
+  const title = extras.translatedText ?? (payload.title || extras.titleFallback || '');
+  const summary = extras.translatedText ? '' : payload.summary ?? '';
   // Feeds put the post's opening in both fields, cut short in the title: print that text once.
   const body = summary === '' ? [title] : cutsOff(title, summary) ? [summary] : cutsOff(summary, title) ? [title] : [title, summary];
   return body.filter((part) => part !== '');
