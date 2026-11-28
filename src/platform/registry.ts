@@ -117,6 +117,8 @@ export function detectSource(link: string, opts: DetectOptions): SourceRef {
         return single(u, platform, v, `https://facebook.com/watch?v=${v}`);
       }
       if (first === 'videos' || first === 'reel' || first === 'reels') return single(u, platform, second ?? '');
+      // A group permalink is one post; `/groups` is not the account that posted it.
+      if (first === 'groups' && third === 'permalink' && fourth) return single(u, platform, fourth);
       // A post permalink: /<page>/posts/<id>. The bare /posts tab is still the page.
       if (second === 'posts' && third) return single(u, platform, third);
       // The shape Facebook's own share sheet emits; the bare /reel/<id> case is above.
@@ -246,7 +248,7 @@ export function profileOfPost(link: string): string | null {
 const HANDLE = /^[A-Za-z0-9._-]{1,30}$/;
 
 /** Facebook path segments that name a post rather than the page that posted it. */
-const FACEBOOK_POST_PATHS = new Set(['photo', 'photo.php', 'watch', 'videos', 'reel', 'reels', 'share', 'story.php', 'permalink.php']);
+const FACEBOOK_POST_PATHS = new Set(['photo', 'photo.php', 'watch', 'videos', 'reel', 'reels', 'share', 'groups', 'story.php', 'permalink.php']);
 
 /** The page a permalink's `?id=` names, kept on the canonical URL so cobalt still reads the post. */
 function pageQuery(u: URL): string {

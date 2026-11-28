@@ -106,6 +106,46 @@ test('M17: one IG post link is a post in every screen', async () => {
   }
 });
 
+test('M32: a Facebook group permalink stays a post in every screen and downloads', async () => {
+  const api = await fakeBotApi();
+  const dir = mkdtempSync(join(tmpdir(), 'feedberry-classify-facebook-group-'));
+  const db = openDb(join(dir, 'bot.db'));
+  allowUser(db, USER_ID);
+  const link = 'https://www.facebook.com/groups/1616904122644600/permalink/1758938085107869/#';
+  let updateId = 1;
+
+  try {
+    const bot = createBot({ cfg: cfgFor(), db, apiRoot: api.apiRoot, http, media: engine });
+    await bot.init();
+    await bot.handleUpdate(startUpdate(updateId++, USER_ID));
+
+    await bot.handleUpdate(textUpdate(updateId++, USER_ID, link));
+    const chooser = api.last('sendMessage');
+    assert.match(String(chooser?.body.text), /post link/);
+    assert.ok(buttons(chooser).includes('dl:post'));
+    assert.ok(!buttons(chooser).includes('add:post'), 'a group post is not a groups page source');
+
+    await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, 'menu:add'));
+    await bot.handleUpdate(textUpdate(updateId++, USER_ID, link));
+    const refused = api.last('sendMessage');
+    assert.match(String(refused?.body.text), /Send a source link, not a post/);
+    assert.doesNotMatch(String(refused?.body.text), /temporarily unreachable/);
+    assert.ok(!buttons(refused).includes('err:retry'));
+
+    await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, 'menu:download'));
+    const mark = api.calls.length;
+    await bot.handleUpdate(textUpdate(updateId++, USER_ID, link));
+    assert.ok(api.callsSince(mark).some((call) => call.method === 'sendRichMessage'), 'the group post media is delivered');
+    const done = api.last('sendMessage');
+    assert.match(String(done?.body.text), /Delivered/);
+    assert.ok(!buttons(done).includes('add:post'), 'the result does not offer the invalid groups page');
+  } finally {
+    db.close();
+    await api.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
 test('M17: a followed profile is "already a source", and a profile is never a download', async () => {
   const api = await fakeBotApi();
   const dir = mkdtempSync(join(tmpdir(), 'feedberry-classify-source-'));

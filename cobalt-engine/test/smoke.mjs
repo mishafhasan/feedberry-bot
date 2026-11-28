@@ -120,6 +120,13 @@ test("facebook post permalink", () => {
     });
 });
 
+test("facebook group permalink", () => {
+    matches("https://www.facebook.com/groups/1616904122644600/permalink/1758938085107869/#", "facebook", {
+        groupId: "1616904122644600",
+        postId: "1758938085107869",
+    });
+});
+
 test("pinterest pin link", () => {
     matches("https://www.pinterest.com/pin/774124930871803/", "pinterest", { id: "774124930871803" });
 });
