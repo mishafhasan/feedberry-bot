@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { metaDescription, metaImageOf, metaUrlOf, metaVideoOf, profileNameOf, publishedAtOf } from '../../src/platform/page-text.ts';
+import { metaCaption, metaDescription, metaImageOf, metaUrlOf, metaVideoOf, profileNameOf, publishedAtOf } from '../../src/platform/page-text.ts';
 
 test('page text: the og:url names the canonical post and only an http(s) address is one', () => {
   assert.equal(metaUrlOf('<meta property="og:url" content="https://www.instagram.com/evolving.ai/p/DgQFqkSgMv0/">'), 'https://www.instagram.com/evolving.ai/p/DgQFqkSgMv0/');
@@ -30,6 +30,12 @@ test('page text: og:description wins over the Twitter card and the plain descrip
 test('page text: attribute order does not matter', () => {
   assert.equal(metaDescription('<meta content="Hello world" property="og:description"/>'), 'Hello world');
   assert.equal(metaDescription("<meta content='Hola mundo' name='twitter:description'>"), 'Hola mundo');
+});
+
+test('page text: an Instagram social envelope yields its caption with the paragraph breaks', () => {
+  const html = '<meta property="og:description" content="8,019 likes, 113 comments - evolving.ai on November 27, 2026: &quot;First paragraph.&#10;&#10;Second paragraph.&quot;."/>';
+  assert.equal(metaCaption(html), 'First paragraph.\n\nSecond paragraph.');
+  assert.equal(metaCaption('<meta property="og:description" content="Plain words"/>'), null);
 });
 
 test('page text: the Twitter card answers when og is missing', () => {

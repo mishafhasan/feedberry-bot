@@ -290,8 +290,12 @@ async function planForDelivery(deps: RunDeps, post: NonNullable<ReturnType<typeo
   const titleFallback = engineTitle ?? (hasFeedText || !post.url ? null : await pageText(deps.http, post.url));
   const posterOf = async (): Promise<string | null> => (post.url === null ? null : (await pageMeta(deps.http, post.url)).image);
   if (items.length === 0) {
+    // Instagram's post card is its own picture; the schedule may use it after a feed with no media.
+    const pagePhoto = platform === 'instagram'
+      ? await prepareMedia(deps.media, [], dir, { maxMb: deps.cfg.limits.maxDownloadMb, poster: posterOf, posterIsPostMedia: true })
+      : [];
     const linked = await withPosters(deps.media, videoLinks, dir, { poster: posterOf });
-    return renderPost(post, kind, [...videoLinks, ...linked], { platform, sourceTitle, titleFallback, tz });
+    return renderPost(post, kind, [...pagePhoto, ...videoLinks, ...linked], { platform, sourceTitle, titleFallback, tz });
   }
 
   let files;

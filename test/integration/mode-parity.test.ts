@@ -43,6 +43,8 @@ interface Post {
   summary?: string;
   /** The words the post page states (`og:description`), which the paste door reads when the engine walls. */
   text?: string;
+  /** A raw social-card description, when the caption envelope matters more than the flattened words. */
+  pageDescription?: string;
   /** The page's canonical post URL, which can name an account absent from a short link. */
   canonicalUrl?: string;
   /** The account's own feed, as RSSHub answers it: where a walled extract leaves the two doors equal. */
@@ -103,9 +105,10 @@ const pageHttp = (post: Post): Http => async (url) => {
   }
   if (post.page !== undefined) return { status: 200, url, contentType: 'text/html', body: post.page };
   const image = post.poster === undefined ? '' : `<meta property="og:image" content="${post.poster}"/>`;
-  const description = post.text === undefined ? '' : `<meta property="og:description" content="${post.text}"/>`;
+  const description = post.pageDescription ?? post.text;
+  const descriptionTag = description === undefined ? '' : `<meta property="og:description" content="${description}"/>`;
   const canonical = post.canonicalUrl === undefined ? '' : `<meta property="og:url" content="${post.canonicalUrl}"/>`;
-  return { status: 200, url, contentType: 'text/html', body: `<html><head>${image}${description}${canonical}</head><body></body></html>` };
+  return { status: 200, url, contentType: 'text/html', body: `<html><head>${image}${descriptionTag}${canonical}</head><body></body></html>` };
 };
 
 /** A YouTube community post, read from the captured page the parser tests already rely on. */
@@ -425,6 +428,30 @@ const cases: Array<{ name: string; post: Post; expect: (result: Result) => void 
     },
   },
   {
+    name: '(m) a walled Instagram download uses the page photo when the account feed is unavailable',
+    post: {
+      platform: 'instagram',
+      link: 'https://instagram.com/p/Post1',
+      canonicalUrl: 'https://instagram.com/creator/p/Post1',
+      title: 'A post the extractor cannot read',
+      artist: 'creator',
+      publishedAt: Date.UTC(2026, 10, 13, 15, 0),
+      summary: 'First paragraph.\n\nSecond paragraph.',
+      pageDescription: '8,019 likes, 113 comments - creator on November 27, 2026: &quot;First paragraph.&#10;&#10;Second paragraph.&quot;.',
+      poster: 'https://cdn.test/page-cover.jpg',
+      resolve: () => {
+        throw new Coded(E.COOKIE_REQUIRED, 'error.fetch.empty');
+      },
+      sizes: { 'https://cdn.test/page-cover.jpg': 4096 },
+    },
+    expect: (result) => {
+      assert.equal(result.media, 1, 'the page photo ships when RSSHub cannot answer');
+      assert.equal(result.labels, 0, 'nothing to link');
+      assert.match(result.html, /First paragraph\.<br\/><br\/>Second paragraph\./, 'the page caption keeps its paragraph break');
+      assert.doesNotMatch(result.html, /likes, 113 comments/, 'the social card prefix is not post content');
+    },
+  },
+  {
     name: '(h) a Facebook post no extractor reads ships as its link, on both doors',
     post: {
       platform: 'facebook',
@@ -475,8 +502,9 @@ const cases: Array<{ name: string; post: Post; expect: (result: Result) => void 
 
 for (const entry of cases) {
   // The paste door never fetched a Facebook page, so it prints the handle where the schedule prints
-  // the page's title; cases (h) and (i) pin their own rendering instead of a byte comparison.
-  const sameHeader = !/^\((h|i)\)/.test(entry.name);
+  // the page's title; case (m) has no feed item to supply the schedule's date. Those cases pin their
+  // own rendering instead of a byte comparison.
+  const sameHeader = !/^\((h|i|m)\)/.test(entry.name);
   test(`parity ${entry.name}`, async () => {
     const fromSchedule = await scheduled(entry.post);
     const fromPaste = await download(entry.post);
