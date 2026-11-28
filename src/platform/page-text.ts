@@ -20,6 +20,8 @@ export function metaDescription(html: string): string | null {
 /** What a post page states about itself: the words, the account, and when it went out. */
 export interface PageMeta {
   text: string | null;
+  /** The caption inside a social card's likes/comments envelope, with its paragraph breaks. */
+  caption: string | null;
   name: string | null;
   /** The page's canonical post URL; social cards can name an account absent from a short link. */
   url: string | null;
@@ -37,6 +39,7 @@ export async function pageMeta(http: Http, url: string): Promise<PageMeta> {
     if (res.status !== 200 || !/html|xml/i.test(res.contentType)) return NOTHING;
     return {
       text: metaDescription(res.body),
+      caption: metaCaption(res.body),
       name: profileNameOf(res.body),
       url: metaUrlOf(res.body),
       publishedAt: publishedAtOf(res.body),
@@ -48,7 +51,7 @@ export async function pageMeta(http: Http, url: string): Promise<PageMeta> {
   }
 }
 
-const NOTHING: PageMeta = { text: null, name: null, url: null, publishedAt: null, video: null, image: null };
+const NOTHING: PageMeta = { text: null, caption: null, name: null, url: null, publishedAt: null, video: null, image: null };
 
 /** The post's own words when neither the feed nor the media engine carries them. */
 export async function pageText(http: Http, url: string): Promise<string | null> {
@@ -105,11 +108,26 @@ export function publishedAtOf(html: string): number | null {
 }
 
 function metaContent(html: string, key: string): string | null {
+  const content = metaContentRaw(html, key);
+  return content === null ? null : decodeEntities(content).replace(/\s+/g, ' ').trim();
+}
+
+/** The card's caption without the counts and account line its social envelope prefixes. */
+export function metaCaption(html: string): string | null {
+  const raw = metaContentRaw(html, 'og:description');
+  if (raw === null) return null;
+  const match = /^\s*[\d.,]+[KMB]?\s+likes?,\s+[\d.,]+[KMB]?\s+comments?\s+-\s+.*?\s+on\s+.*?:\s*"([\s\S]*)"\.?\s*$/i.exec(decodeEntities(raw));
+  const caption = match?.[1]?.trim() ?? '';
+  return caption === '' ? null : caption;
+}
+
+/** One meta value as the page wrote it; descriptions may carry newlines the layout needs. */
+function metaContentRaw(html: string, key: string): string | null {
   for (const tag of html.match(/<meta\b[^>]*>/gi) ?? []) {
     const name = attr(tag, 'property') ?? attr(tag, 'name');
     if (name?.toLowerCase() !== key) continue;
     const content = attr(tag, 'content');
-    if (content !== null) return decodeEntities(content).replace(/\s+/g, ' ').trim();
+    if (content !== null) return content;
   }
   return null;
 }

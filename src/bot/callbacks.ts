@@ -1124,7 +1124,6 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
         // A video page is too heavy for the page budget; oEmbed names its channel in a fraction of it.
         channel = await youtubeChannelOf(deps.http, ref.canonicalUrl);
         const engineText = resolved?.title?.trim() || null;
-        const text = (ref.platform === 'x' ? await xFullText(deps.http, ref.canonicalUrl) : null) ?? engineText ?? meta.text;
         engineAuthor = resolved?.artist?.trim() || null;
         // The page names the account as it prints it; then the extractor, then the account the link names.
         const owner = profileOfPost(ref.canonicalUrl) ?? (meta.url === null ? null : profileOfPost(meta.url));
@@ -1139,6 +1138,8 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
         const own = resolvedAt !== null && meta.publishedAt !== null && !missingMedia && !thinMedia
           ? null
           : await feedItemOf(deps, ref, engineAuthor ?? (owner === null ? null : nameOf(owner)));
+        // RSSHub keeps the caption's paragraphs; the page card also embeds it, with the same breaks.
+        const text = (ref.platform === 'x' ? await xFullText(deps.http, ref.canonicalUrl) : null) ?? engineText ?? own?.item.summary ?? (ref.platform === 'instagram' ? meta.caption : null) ?? meta.text;
         // The feed's own photos are the media when the extractor is walled or thin, exactly as the
         // schedule decides it; a clip the extractor did find is never replaced (R14).
         const fromFeed = MEDIA_FROM_FEED.has(ref.platform) ? feedPhotos(own?.item.media ?? []) : [];
@@ -1157,6 +1158,8 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
           ladderUrl: ladderFor(ref.platform, ref.canonicalUrl),
           // The page was already read for its name and date: its poster is free (ADR-027).
           poster: async () => meta.image,
+          // Instagram's post card is the post's own picture, even when RSSHub times out (ADR-031).
+          posterIsPostMedia: ref.platform === 'instagram',
         });
         // ADR-023: one rich message carries the whole post; a video too big to upload keeps its link.
         plan = renderDownload(files, { title: text, artist: source, publishedAt, platform: ref.platform, tz: user.tz }, ref.canonicalUrl);

@@ -501,6 +501,10 @@ test('stage 5: the page poster is a last resort only when every photo failed', a
     posterCalls = 0;
     assert.deepEqual(await prepareMedia(engine, [], dir, { maxMb: 500, poster: posterOf }), []);
     assert.equal(posterCalls, 0, 'a text-only post never invents an image from its page card');
+
+    const trusted = await prepareMedia(engine, [], dir, { maxMb: 500, poster: posterOf, posterIsPostMedia: true });
+    assert.equal(trusted[0]?.url, poster, 'a trusted page image stands in when no item survived');
+    assert.equal(posterCalls, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }

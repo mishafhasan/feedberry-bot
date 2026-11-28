@@ -24,10 +24,12 @@ export interface PrepareOptions {
   /** ADR-022: an RSS album keeps the bytes of an oversized clip, because its stand-in frame is cut from them. */
   keepOversizedVideo?: boolean;
   /**
-   * ADR-027, called when a clip ends up link-only or every photo download fails: the page's own
+   * ADR-027/031, called when a clip ends up link-only or no photo survived: the page's own
    * `og:image`. One page fetch on either rare path, never on the common inline one.
    */
   poster?: () => Promise<string | null>;
+  /** ADR-031: the page image is the post's own picture, so it may stand in even when no item survived. */
+  posterIsPostMedia?: boolean;
 }
 
 /** The quality ladder of X and YouTube; the caller's item is already the top rung. */
@@ -92,7 +94,7 @@ export async function prepareMedia(engine: MediaEngine, items: MediaItem[], dir:
     }
   }
 
-  if (!options.signal?.aborted && files.length === 0 && items.some((item) => item.kind === 'photo')) {
+  if (!options.signal?.aborted && files.length === 0 && (options.posterIsPostMedia === true || items.some((item) => item.kind === 'photo'))) {
     const poster = await options.poster?.() ?? null;
     if (poster !== null) {
       const photo = await posterFile(engine, poster, dir, operationSignal(options.signal));

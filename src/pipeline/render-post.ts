@@ -77,8 +77,11 @@ export function renderDownload(files: MediaFile[], meta: { title: string | null;
   const title = meta.title ?? null;
   const header = postHeader({ sourceTitle: artist ?? title, url: link, publishedAt: meta.publishedAt ?? null, platform: meta.platform, tz: meta.tz, rich: true });
   // A title that IS the source name must not print again as the body (the scheduled de-dup rule).
-  const parts = artist !== null && title !== null ? [breakNumberedList(title)] : [];
-  return richPlan(header, parts, files);
+  const body = playerLines(artist !== null && title !== null ? [breakNumberedList(title)] : []);
+  // A feed player line becomes the same label the scheduled door prints, never visible CDN text.
+  const covered = files.some((file) => file.kind === 'video');
+  const players = covered ? [] : body.players.filter((url) => !files.some((file) => file.url === url)).map(linkedVideo);
+  return richPlan(header, body.parts, [...files, ...players]);
 }
 
 /** ADR-023: the scheduled half of the rich layout — same header, the feed's de-duplicated words. */
