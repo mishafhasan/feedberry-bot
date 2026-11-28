@@ -18,7 +18,7 @@ declare module 'cobalt-engine' {
     /** The platform's own poster for the media, when it states one. */
     cover?: string;
     headers?: Record<string, string>;
-    metadata?: { title?: string; artist?: string; publishedAt?: number };
+    metadata?: { title?: string; artist?: string; publishedAt?: number; translated?: boolean };
     error?: { code: string };
   }
 

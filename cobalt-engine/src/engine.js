@@ -60,7 +60,8 @@ function normalize(r, {
     if (isAudioOnly && urls.length > 1) urls = [urls[1]];
     if (isAudioMuted && urls.length > 1) urls = [urls[0]];
 
-    let type = r.isPhoto ? "photo"
+    let type = r.type === "text" ? "text"
+        : r.isPhoto ? "photo"
         : r.picker ? "picker"
         : r.isGif && convertGif ? "gif"
         : isAudioOnly ? "audio"

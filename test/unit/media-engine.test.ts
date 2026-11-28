@@ -56,6 +56,41 @@ test('a size probe reads the total of a ranged answer before the plain length', 
   assert.equal(bytesFrom(new Headers({ 'content-range': 'bytes 0-0/*' })), null);
 });
 
+test('the adapter keeps a translated words-only X post instead of treating it as no media', async (t) => {
+  const realFetch = globalThis.fetch;
+  const tweet = {
+    __typename: 'Tweet',
+    legacy: { full_text: 'نص المصدر' },
+    grok_translated_post_with_availability: {
+      is_available: true,
+      data: { destination_language: 'en', translation: 'English post text' },
+    },
+  };
+  const thread = {
+    data: {
+      threaded_conversation_with_injections_v2: {
+        instructions: [{ type: 'TimelineAddEntries', entries: [{ entryId: 'tweet-2126373166536900984', content: { itemContent: { tweet_results: { result: tweet } } } }] }],
+      },
+    },
+  };
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.includes('/guest/activate.json')) return json({ guest_token: 'guest' });
+    if (url.includes('api.x.com/graphql')) return json(thread);
+    throw new Error(`unexpected fetch ${url}`);
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+
+  const resolved = await cobaltEngine.resolve('https://x.com/who/status/2126373166536900984', mediaSignal(10_000));
+
+  assert.deepEqual(resolved.items, []);
+  assert.equal(resolved.title, 'English post text');
+  assert.equal(resolved.translated, true);
+});
+
 test('two photos served as PNG never overwrite each other', async () => {
   // Every photo is named `media-photo.jpg`; a sniffed rename to `.png` must not free that name again,
   // or item 2 lands on item 1's file and the album shows one picture N times.
