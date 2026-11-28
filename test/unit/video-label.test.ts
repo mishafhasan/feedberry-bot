@@ -52,6 +52,14 @@ test('R15: Download Mode labels the same clip the same way', () => {
   assert.ok(html.includes(`<p>${LINK}</p>`), `the download path prints one label too:\n${html}`);
 });
 
+test('R15: Download Mode strips a feed player line from the body and labels it', () => {
+  const html = htmlOf(renderDownload([], { title: `Words\n\n🎬 ${DIRECT}`, artist: '@who', platform: 'instagram' }, POST));
+
+  assert.match(html, /<blockquote expandable>Words<\/blockquote>/, 'the player line leaves the body');
+  assert.ok(html.includes(`<p>${LINK}</p>`), 'and comes back as one label');
+  assert.doesNotMatch(html, />https?:\/\//, 'no raw URL is visible');
+});
+
 test('ADR-028: a body that repeats the media URL keeps only the label', () => {
   const withUrl = { ...post, payload_json: JSON.stringify({ title: `Watch this ${DIRECT}`, summary: null, media: [] }) };
   const html = htmlOf(renderPost(withUrl, 'video', [linked(DIRECT)], { platform: 'x', sourceTitle: '@who' }));
