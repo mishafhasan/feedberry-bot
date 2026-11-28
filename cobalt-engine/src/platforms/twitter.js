@@ -6,7 +6,7 @@ import { getCookie, updateCookie } from "../cookie-store.js";
 const graphqlURL = 'https://api.x.com/graphql/4Siu98E55GquhG52zHdY5w/TweetDetail';
 const tokenURL = 'https://api.x.com/1.1/guest/activate.json';
 
-const tweetFeatures = JSON.stringify({"rweb_video_screen_enabled":false,"payments_enabled":false,"rweb_xchat_enabled":false,"profile_label_improvements_pcf_label_in_post_enabled":true,"rweb_tipjar_consumption_enabled":true,"verified_phone_label_enabled":false,"creator_subscriptions_tweet_preview_api_enabled":true,"responsive_web_graphql_timeline_navigation_enabled":true,"responsive_web_graphql_skip_user_profile_image_extensions_enabled":false,"premium_content_api_read_enabled":false,"communities_web_enable_tweet_community_results_fetch":true,"c9s_tweet_anatomy_moderator_badge_enabled":true,"responsive_web_grok_analyze_button_fetch_trends_enabled":false,"responsive_web_grok_analyze_post_followups_enabled":true,"responsive_web_jetfuel_frame":true,"responsive_web_grok_share_attachment_enabled":true,"articles_preview_enabled":true,"responsive_web_edit_tweet_api_enabled":true,"graphql_is_translatable_rweb_tweet_is_translatable_enabled":true,"view_counts_everywhere_api_enabled":true,"longform_notetweets_consumption_enabled":true,"responsive_web_twitter_article_tweet_consumption_enabled":true,"tweet_awards_web_tipping_enabled":false,"responsive_web_grok_show_grok_translated_post":false,"responsive_web_grok_analysis_button_from_backend":true,"creator_subscriptions_quote_tweet_preview_enabled":false,"freedom_of_speech_not_reach_fetch_enabled":true,"standardized_nudges_misinfo":true,"tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled":true,"longform_notetweets_rich_text_read_enabled":true,"longform_notetweets_inline_media_enabled":true,"responsive_web_grok_image_annotation_enabled":true,"responsive_web_grok_imagine_annotation_enabled":true,"responsive_web_grok_community_note_auto_translation_is_enabled":false,"responsive_web_enhance_cards_enabled":false});
+const tweetFeatures = JSON.stringify({"rweb_video_screen_enabled":false,"payments_enabled":false,"rweb_xchat_enabled":false,"profile_label_improvements_pcf_label_in_post_enabled":true,"rweb_tipjar_consumption_enabled":true,"verified_phone_label_enabled":false,"creator_subscriptions_tweet_preview_api_enabled":true,"responsive_web_graphql_timeline_navigation_enabled":true,"responsive_web_graphql_skip_user_profile_image_extensions_enabled":false,"premium_content_api_read_enabled":false,"communities_web_enable_tweet_community_results_fetch":true,"c9s_tweet_anatomy_moderator_badge_enabled":true,"responsive_web_grok_analyze_button_fetch_trends_enabled":false,"responsive_web_grok_analyze_post_followups_enabled":true,"responsive_web_jetfuel_frame":true,"responsive_web_grok_share_attachment_enabled":true,"articles_preview_enabled":true,"responsive_web_edit_tweet_api_enabled":true,"graphql_is_translatable_rweb_tweet_is_translatable_enabled":true,"view_counts_everywhere_api_enabled":true,"longform_notetweets_consumption_enabled":true,"responsive_web_twitter_article_tweet_consumption_enabled":true,"tweet_awards_web_tipping_enabled":false,"responsive_web_grok_show_grok_translated_post":true,"responsive_web_grok_analysis_button_from_backend":true,"creator_subscriptions_quote_tweet_preview_enabled":false,"freedom_of_speech_not_reach_fetch_enabled":true,"standardized_nudges_misinfo":true,"tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled":true,"longform_notetweets_rich_text_read_enabled":true,"longform_notetweets_inline_media_enabled":true,"responsive_web_grok_image_annotation_enabled":true,"responsive_web_grok_imagine_annotation_enabled":true,"responsive_web_grok_community_note_auto_translation_is_enabled":false,"responsive_web_enhance_cards_enabled":false});
 
 const tweetFieldToggles = JSON.stringify({"withArticleRichContentState":true,"withArticlePlainText":false,"withGrokAnalyze":false,"withDisallowedReplyControls":false});
 
@@ -179,8 +179,9 @@ const parseCard = (cardOuter) => {
 };
 
 // The post's own words travel with the media (same contract as instagram.js): legacy.full_text is
-// cut at 280, note_tweet carries the full long-form post.
-export const tweetText = (thread, id) => {
+// cut at 280, note_tweet carries the full long-form post. X's English translation wins when its
+// translated-post payload is available for this focal tweet.
+const focalTweet = (thread, id) => {
     const addInsn = thread?.data?.threaded_conversation_with_injections_v2?.instructions?.find(
         insn => insn.type === 'TimelineAddEntries'
     );
@@ -189,12 +190,28 @@ export const tweetText = (thread, id) => {
         entry => entry.entryId === `tweet-${id}`
     )?.content?.itemContent?.tweet_results?.result;
 
-    if (!result) return '';
-    if (result.__typename === 'TweetWithVisibilityResults') result = result.tweet;
+    if (result?.__typename === 'TweetWithVisibilityResults') result = result.tweet;
+    return result;
+};
 
+export const tweetContent = (thread, id) => {
+    const result = focalTweet(thread, id);
+    if (!result) return { text: '', translated: false };
+
+    const translated = result.grok_translated_post_with_availability;
+    const translation = translated?.is_available === true
+        && /^en(?:-|$)/i.test(translated?.data?.destination_language ?? '')
+        && typeof translated?.data?.translation === 'string'
+        ? plainText(translated.data.translation)
+        : '';
     const note = result?.note_tweet?.note_tweet_results?.result?.text;
-    return plainText(note || result?.legacy?.full_text || '');
-}
+    return {
+        text: plainText(translation || note || result?.legacy?.full_text || ''),
+        translated: translation !== '',
+    };
+};
+
+export const tweetText = (thread, id) => tweetContent(thread, id).text;
 
 const plainText = (text) => {
     const decoded = (text || '')
@@ -279,9 +296,10 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
 
     let media;
     let text = '';
+    let translated = false;
     try {
         tweet = await tweet.json();
-        text = tweetText(tweet, id);
+        ({ text, translated } = tweetContent(tweet, id));
         media = await extractGraphqlMedia(tweet, dispatcher, id, guestToken, cookie);
     } catch {}
 
@@ -304,7 +322,12 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
         if (own.length + quoted.length > 0) media = [...own, ...quoted];
     }
 
+    const titleMetadata = text ? { title: text, ...(translated && { translated: true }) } : {};
+
     if (!media || 'error' in media) {
+        if (text && (!media || media.error === 'fetch.empty')) {
+            return { type: 'text', fileMetadata: titleMetadata };
+        }
         return { error: media?.error || "fetch.empty" };
     }
 
@@ -348,9 +371,9 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
     switch (media?.length) {
         case undefined:
         case 0:
-            return {
-                error: "fetch.empty"
-            }
+            return text
+                ? { type: 'text', fileMetadata: titleMetadata }
+                : { error: "fetch.empty" }
         case 1:
             const mediaItem = media[0];
             if (mediaItem.type === "photo") {
@@ -359,7 +382,7 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
                     isPhoto: true,
                     filename: `twitter_${id}.${getFileExt(mediaItem.media_url_https)}`,
                     urls: `${mediaItem.media_url_https}?name=4096x4096`,
-                    ...(text && { fileMetadata: { title: text } }),
+                    ...(text && { fileMetadata: titleMetadata }),
                 }
             }
 
@@ -385,7 +408,7 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
                 // The post's own picture: a clip past the ceiling shows it instead of bytes (ADR-027).
                 cover: mediaItem.media_url_https,
                 subtitles,
-                ...((text || fileMetadata) && { fileMetadata: { ...(text && { title: text }), ...fileMetadata } }),
+                ...((text || fileMetadata) && { fileMetadata: { ...titleMetadata, ...fileMetadata } }),
             }
         default:
             // A merged item can arrive without a picture or a playable variant; drop that item alone,
@@ -432,6 +455,6 @@ export default async function({ id, index, toGif, dispatcher, alwaysProxy, subti
                     thumb: proxyThumb(content.media_url_https, i),
                 }
             });
-            return { picker: picker.filter(Boolean), ...(text && { fileMetadata: { title: text } }) };
+            return { picker: picker.filter(Boolean), ...(text && { fileMetadata: titleMetadata }) };
     }
 }
