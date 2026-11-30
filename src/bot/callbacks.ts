@@ -181,7 +181,7 @@ export async function handleCallback(ctx: Context, deps: BotDeps): Promise<void>
 
   if (data.startsWith(cb.schedOpen)) return schedulePicker(ctx, deps, userId, idOf(data, cb.schedOpen));
   if (data.startsWith(cb.schedPage)) return renderSchedule(ctx, deps, userId, idOf(data, cb.schedPage));
-  if (data === cb.schedAll) return paint(ctx, schedulePickerView(null, lang));
+  if (data === cb.schedAll) return paintRich(ctx, schedulePickerView(null, lang));
 
   if (data.startsWith(cb.lang)) return setLanguage(ctx, deps, userId, data.slice(cb.lang.length));
   if (data.startsWith(cb.tz)) return setTimezoneOf(ctx, deps, userId, data.slice(cb.tz.length), lang);
@@ -890,13 +890,13 @@ async function renderSchedule(ctx: Context, deps: BotDeps, userId: number, page:
 
   setSession(userId, { state: 'idle', s16: { page: pageIndex } });
   const view = scheduleListView({ cards: rows, offset: pageIndex * PAGE_SIZE, total, page: pageIndex, lang: langOf(deps, userId) });
-  await paintOrReply(ctx, view);
+  await paintRich(ctx, view);
 }
 
 async function schedulePicker(ctx: Context, deps: BotDeps, userId: number, sourceId: number): Promise<void> {
   const card = getSourceCard(deps.db, ensureUser(deps.db, userId).id, sourceId);
   if (!card) return;
-  await paint(ctx, schedulePickerView(card, langOf(deps, userId)));
+  await paintRich(ctx, schedulePickerView(card, langOf(deps, userId)));
 }
 
 /** `sched:set:<source>:<minutes>` for one source, `sched:setall:<minutes>` for the whole list; 0 is the default. */
@@ -928,9 +928,9 @@ async function applySchedule(ctx: Context, deps: BotDeps, userId: number, data: 
   });
   log('info', 'schedule_set', { sources: targets.length, minutes });
 
-  if (all) return paint(ctx, schedulePickerView(null, lang));
+  if (all) return paintRich(ctx, schedulePickerView(null, lang));
   const card = sourceId === null ? undefined : getSourceCard(deps.db, user.id, sourceId);
-  if (card) await paint(ctx, schedulePickerView(card, lang));
+  if (card) await paintRich(ctx, schedulePickerView(card, lang));
 }
 
 /**
@@ -1608,7 +1608,7 @@ async function paintRich(ctx: Context, view: RichView): Promise<void> {
   const messageId = ctx.callbackQuery?.message?.message_id;
   // A screen reached from plain text has no message to edit: the rich message is its own.
   if (messageId === undefined) {
-    await ctx.api.sendRichMessage(chatId, { html: view.html }, { reply_markup: view.keyboard });
+    await ctx.api.sendRichMessage(chatId, { html: view.html }, { reply_markup: view.keyboard, message_thread_id: ctx.msg?.message_thread_id });
     return;
   }
   try {
