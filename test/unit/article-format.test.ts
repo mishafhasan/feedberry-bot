@@ -134,7 +134,7 @@ test('Article formatting: every table row keeps its empty columns, links and pic
     '<table><caption>Picks</caption><thead><tr><th>Name</th><th>Link</th><th>Picture</th><th>Note</th></tr></thead>' +
       '<tbody><tr><td></td><td><a href="https://docs.test/x">Docs</a></td><td><img src="https://img.test/x.png" alt="chart"></td><td>last</td></tr>' +
       '<tr><th>H</th><td></td><td></td><td>done</td></tr></tbody></table>',
-  );
+  ) as Node[];
   const rows = nodes.filter((node) => node.tag === 'p' && text(node).includes(' | ')).map(text);
 
   assert.deepEqual(rows, ['Name | Link | Picture | Note', ' | Docs |  | last', 'H |  |  | done'], 'every cell owns its column, even when empty');
