@@ -8,7 +8,7 @@ import { deleteSubscription, countSubscriptionsForUser, getSourceCard, listSourc
 import { advanceDigest, digestSourceCards, digestSourceCount, digestSourceIndex, digestTimezone, enabledDigestSlots, ensureDigest, ownDigest, setDigestEnabled, setDigestHour, setDigestLang, toggleDigestSource } from '../db/repos/digests.ts';
 import { ensureUser, setLocale, setUserTimezone } from '../db/repos/users.ts';
 import { log } from '../obs/log.ts';
-import type { MediaEngine, MediaItem, ResolvedMedia } from '../media/media-engine.ts';
+import type { MediaEngine, MediaItem } from '../media/media-engine.ts';
 import { type Thumbnailer } from '../media/thumbnail.ts';
 import { Coded, E, isCoded } from '../platform/errors.ts';
 import type { FeedItem, ParsedFeed } from '../platform/feed/native.ts';
@@ -24,7 +24,7 @@ import { xFullText } from '../platform/x-text.ts';
 import { resolveProfile } from '../pipeline/resolve-source.ts';
 import { fetchPageSource, fetchSourceFeed } from '../pipeline/fetch-feed.ts';
 import { addSource, assertWithinSourceLimit } from '../pipeline/dedupe.ts';
-import { EXTRACT_BUDGET_MS, ladderFor, mediaSignal, prepareMedia, withPosters } from '../pipeline/prepare-media.ts';
+import { ladderFor, mediaSignal, prepareMedia, resolveWithRetry, withPosters } from '../pipeline/prepare-media.ts';
 import { formatKeywords } from '../pipeline/keyword-filter.ts';
 import { renderDownload } from '../pipeline/render-post.ts';
 import { feedPhotos } from '../pipeline/run.ts';
@@ -1103,7 +1103,6 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
       return;
     }
 
-    const signal = mediaSignal(EXTRACT_BUDGET_MS);
     const dir = workDirFor(`download-${userId}-${Date.now()}`);
     let engineAuthor: string | null = null;
     let channel: PagePost['channel'] = null;
@@ -1116,7 +1115,7 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
         channel = page.channel;
         plan = await pagePostDelivery(deps, page, ref.canonicalUrl, dir, ref.platform, user.tz);
       } else {
-        const resolved = await resolvedOrNull(deps, ref.canonicalUrl, signal);
+        const resolved = await resolveWithRetry(deps.media, ref.canonicalUrl);
         // X/Twitter, TikTok and Facebook extractors return media only; the page still names its words.
         // X's public text surfaces stop at 280, so the full post comes from the mirror when it answers.
         // One page fetch carries what the extractor did not: the account, the date, the words.
@@ -1195,19 +1194,6 @@ function samePost(link: string, deps: BotDeps, externalId: string): boolean {
     return detectSource(link, detectOpts(deps)).externalId === externalId;
   } catch {
     return false;
-  }
-}
-
-/**
- * A walled extractor is not a failed download: the schedule degrades to the feed's media and then to
- * the post's own link, and a paste must not answer with an error where the schedule ships (ADR-031).
- */
-async function resolvedOrNull(deps: BotDeps, url: string, signal: AbortSignal): Promise<ResolvedMedia | null> {
-  try {
-    return await deps.media.resolve(url, signal);
-  } catch (err) {
-    log('warn', 'media_resolve_failed', { url, code: isCoded(err) ? err.code : 'unknown', cause: message(err) });
-    return null;
   }
 }
 

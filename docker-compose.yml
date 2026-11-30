@@ -10,9 +10,9 @@ services:
       # .env is this service's env_file, so a secret that belongs only to the RSSHub sidecar (ADR-006)
       # must be cleared here or compose injects it into the bot as well.
       FACEBOOK_COOKIE: ""
-      INSTAGRAM_COOKIE: ""
       HOME_PROXY_URI: ""
-      # TWITTER_AUTH_TOKEN deliberately stays: the media extractors sign in with it.
+      # TWITTER_AUTH_TOKEN and INSTAGRAM_COOKIE deliberately stay: the media extractors sign in with them
+      # (ADR-030). A signed-out Instagram extractor answers a video post with its thumbnail or nothing.
     volumes:
       - ./data:/data
     # Media never survives the job that downloaded it (§5.5, stage 9), so keep it in RAM.
