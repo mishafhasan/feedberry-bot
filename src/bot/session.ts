@@ -55,8 +55,11 @@ export interface S7State {
   destination: DestinationFilter | null;
 }
 
-/** S16 keeps only the page, so Back from a picker returns to the list the user was reading. */
-export type S16State = { page: number };
+/** S16 keeps the page and platform, so Back from a picker returns to the list the user was reading. */
+export interface S16State {
+  page: number;
+  platform: string | null;
+}
 
 /**
  * S18: the kinds a YouTube channel may send. `link` is a channel waiting to be added; `subscriptionId`

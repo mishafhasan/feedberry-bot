@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createBot } from '../../src/bot/index.ts';
+import { getSession } from '../../src/bot/session.ts';
 import { parseConfig } from '../../src/config.ts';
 import { openDb, type Db } from '../../src/db/index.ts';
 import { ensurePrivateChat } from '../../src/db/repos/chats.ts';
@@ -76,13 +77,40 @@ test('M12 S16: the schedule screen sets a cadence and moves the slot at once', a
     await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, `add:dest:${personal.id}`));
     await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, 'add:save_silent'));
     const source = db.prepare("SELECT id FROM sources WHERE canonical_url = 'https://blog.example.test'").get() as { id: number };
+    const user = ensureUser(db, USER_ID);
+    const chat = ensurePrivateChat(db, user.id, USER_ID);
+    const instagram = upsertSource(db, { platform: 'instagram', canonicalUrl: 'https://instagram.com/demo', externalId: 'demo', feedUrl: null, strategy: 'native_rss', title: 'Instagram Demo', avatarUrl: null });
+    insertSubscription(db, { userId: user.id, sourceId: instagram.id, chatId: chat.id, deliver: true, nextSlotAt: null });
 
     // S1 → S16: every source carries its cadence and opens the picker.
     await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, 'menu:schedule'));
     const list = JSON.stringify(api.last('editMessageText')?.body ?? {});
     assert.match(list, /Check schedule/);
     assert.match(list, new RegExp(`src:sched:${source.id}`));
+    assert.match(list, new RegExp(`src:sched:${instagram.id}`));
     assert.match(list, /08:00 &amp; 20:00/, 'the default cadence is shown');
+    assert.match(list, /sched:filter:all/);
+    assert.match(list, /sched:filter:instagram/);
+
+    // The platform filter narrows the list, survives a picker round trip, and resets to All.
+    await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, 'sched:filter:instagram'));
+    const filtered = JSON.stringify(api.last('editMessageText')?.body ?? {});
+    assert.match(filtered, new RegExp(`src:sched:${instagram.id}`));
+    assert.doesNotMatch(filtered, new RegExp(`src:sched:${source.id}`));
+    assert.equal(getSession(USER_ID).s16?.platform, 'instagram');
+
+    await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, `src:sched:${instagram.id}`));
+    await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, 'menu:schedule'));
+    const afterBack = JSON.stringify(api.last('editMessageText')?.body ?? {});
+    assert.match(afterBack, new RegExp(`src:sched:${instagram.id}`));
+    assert.doesNotMatch(afterBack, new RegExp(`src:sched:${source.id}`));
+    assert.equal(getSession(USER_ID).s16?.platform, 'instagram');
+
+    await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, 'sched:filter:all'));
+    const all = JSON.stringify(api.last('editMessageText')?.body ?? {});
+    assert.match(all, new RegExp(`src:sched:${source.id}`));
+    assert.match(all, new RegExp(`src:sched:${instagram.id}`));
+    assert.equal(getSession(USER_ID).s16?.platform, null);
 
     await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, `src:sched:${source.id}`));
     assert.equal(api.last('answerCallbackQuery')?.body.text, undefined, 'opening the picker answers silently');

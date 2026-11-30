@@ -43,6 +43,7 @@ test('S7 rich message: a rule, then each card with its pills directly under it',
     view.html,
     [
       '<p><b>Source list</b><br/>Showing 1–2 of 2</p>',
+      '<tg-button-row align="left"><tg-button type="callback_data" style="primary" data="src:dest:all">All</tg-button><tg-button type="callback_data" data="src:dest:private">Private messages</tg-button><tg-button type="callback_data" data="src:dest:groups">Groups</tg-button><tg-button type="callback_data" data="src:dest:channels">Channels</tg-button></tg-button-row>',
       '<hr/>',
       '<p><tg-emoji emoji-id="6282526363559666134">📸</tg-emoji> <b><a href="https://instagram.com/cristiano">Cristiano Ronaldo</a></b> | Instagram<br/>id: #538644, source checked: 41s</p>',
       '<tg-button-row align="left"><tg-button type="callback_data" style="danger" data="src:off:538644">Off</tg-button><tg-button type="callback_data" data="src:check:538644">⟳</tg-button><tg-button type="callback_data" style="danger" data="src:del:538644">🗑</tg-button></tg-button-row>',
@@ -51,7 +52,6 @@ test('S7 rich message: a rule, then each card with its pills directly under it',
       '<tg-button-row align="left"><tg-button type="callback_data" style="success" data="src:on:637556">On</tg-button><tg-button type="callback_data" data="src:check:637556">⟳</tg-button><tg-button type="callback_data" style="danger" data="src:del:637556">🗑</tg-button></tg-button-row>',
       '<hr/>',
       '<tg-button-row align="left"><tg-button type="callback_data" style="primary" data="src:filter:all">All</tg-button><tg-button type="callback_data" data="src:filter:instagram"><tg-emoji emoji-id="6282526363559666134">📸</tg-emoji> IG</tg-button><tg-button type="callback_data" data="src:filter:x"><tg-emoji emoji-id="6282804857829074968">✖️</tg-emoji> X</tg-button></tg-button-row>',
-      '<tg-button-row align="left"><tg-button type="callback_data" style="primary" data="src:dest:all">All</tg-button><tg-button type="callback_data" data="src:dest:private">Private messages</tg-button><tg-button type="callback_data" data="src:dest:groups">Groups</tg-button><tg-button type="callback_data" data="src:dest:channels">Channels</tg-button></tg-button-row>',
     ].join(''),
   );
 });
@@ -68,9 +68,9 @@ test('S7 filters wrap four per row and drop no platform', () => {
   const view = mySourcesView({ cards: [cristiano], offset: 0, total: 1, platforms, active: null, page: 0, now: NOW });
   const chipRows = view.html.split('<hr/>').at(-1) ?? '';
 
-  assert.equal(chipRows.match(/<tg-button-row align="left">/g)?.length, 3, 'two platform rows plus one destination row');
-  assert.match(chipRows.split('<tg-button-row align="left">').at(-2) ?? '', /src:filter:x/, 'the eighth platform chip stays reachable');
-  assert.match(chipRows.split('<tg-button-row align="left">').at(-1) ?? '', /src:dest:channels/, 'the destination row closes the filters');
+  assert.equal(chipRows.match(/<tg-button-row align="left">/g)?.length, 2, 'two platform rows');
+  assert.match(chipRows.split('<tg-button-row align="left">').at(-1) ?? '', /src:filter:x/, 'the eighth platform chip stays reachable');
+  assert.ok(view.html.indexOf('src:dest:all') < view.html.indexOf('<hr/>'), 'destination chips sit directly under the header');
 });
 
 test('S7 marks platform and destination independently', () => {

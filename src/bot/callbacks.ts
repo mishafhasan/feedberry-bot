@@ -99,6 +99,7 @@ export const cb = {
   schedOpen: 'src:sched:',
   schedSet: 'sched:set:',
   schedPage: 'sched:page:',
+  schedFilter: 'sched:filter:',
   schedAll: 'sched:all',
   schedSetAll: 'sched:setall:',
   typesOpen: 'ct:open:',
@@ -181,7 +182,8 @@ export async function handleCallback(ctx: Context, deps: BotDeps): Promise<void>
   await ctx.answerCallbackQuery(toast === undefined ? undefined : { text: toast });
 
   if (data.startsWith(cb.schedOpen)) return schedulePicker(ctx, deps, userId, idOf(data, cb.schedOpen));
-  if (data.startsWith(cb.schedPage)) return renderSchedule(ctx, deps, userId, idOf(data, cb.schedPage));
+  if (data.startsWith(cb.schedPage)) return renderSchedule(ctx, deps, userId, idOf(data, cb.schedPage), getSession(userId).s16?.platform ?? null);
+  if (data.startsWith(cb.schedFilter)) return changeScheduleFilter(ctx, deps, userId, data.slice(cb.schedFilter.length));
   if (data === cb.schedAll) return paintRich(ctx, schedulePickerView(null, lang));
 
   if (data.startsWith(cb.lang)) return setLanguage(ctx, deps, userId, data.slice(cb.lang.length));
@@ -253,7 +255,7 @@ export async function handleCallback(ctx: Context, deps: BotDeps): Promise<void>
     case cb.setTimezone:
       return paint(ctx, timezoneView(ensureUser(deps.db, userId).tz, lang));
     case cb.schedule:
-      return renderSchedule(ctx, deps, userId, getSession(userId).s16?.page ?? 0);
+      return renderSchedule(ctx, deps, userId, getSession(userId).s16?.page ?? 0, getSession(userId).s16?.platform ?? null);
     case cb.digest:
       return openDigest(ctx, deps, userId, lang);
     case cb.back:
@@ -885,21 +887,26 @@ async function queueCheck(ctx: Context, deps: BotDeps, userId: number, sourceId:
 
 /** S16 (§4.3): the list of sources with their cadence; `/schedule` and `menu:schedule` share it. */
 export async function openScheduleFor(ctx: Context, deps: BotDeps, userId: number): Promise<void> {
-  await renderSchedule(ctx, deps, userId, 0);
+  await renderSchedule(ctx, deps, userId, 0, null);
 }
 
-async function renderSchedule(ctx: Context, deps: BotDeps, userId: number, page: number): Promise<void> {
+async function renderSchedule(ctx: Context, deps: BotDeps, userId: number, page: number, platform: string | null): Promise<void> {
   const user = ensureUser(deps.db, userId);
   let pageIndex = Math.max(0, page);
-  let { rows, total } = listSourceCards(deps.db, user.id, null, PAGE_SIZE, pageIndex * PAGE_SIZE);
+  let { rows, total } = listSourceCards(deps.db, user.id, platform, PAGE_SIZE, pageIndex * PAGE_SIZE);
   if (rows.length === 0 && pageIndex > 0) {
     pageIndex = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1);
-    ({ rows, total } = listSourceCards(deps.db, user.id, null, PAGE_SIZE, pageIndex * PAGE_SIZE));
+    ({ rows, total } = listSourceCards(deps.db, user.id, platform, PAGE_SIZE, pageIndex * PAGE_SIZE));
   }
 
-  setSession(userId, { state: 'idle', s16: { page: pageIndex } });
-  const view = scheduleListView({ cards: rows, offset: pageIndex * PAGE_SIZE, total, page: pageIndex, lang: langOf(deps, userId) });
+  setSession(userId, { state: 'idle', s16: { page: pageIndex, platform } });
+  const view = scheduleListView({ cards: rows, offset: pageIndex * PAGE_SIZE, total, page: pageIndex, platforms: platformsForUser(deps.db, user.id), active: platform, lang: langOf(deps, userId) });
   await paintRich(ctx, view);
+}
+
+async function changeScheduleFilter(ctx: Context, deps: BotDeps, userId: number, value: string): Promise<void> {
+  const platform = value === 'all' ? null : value;
+  await renderSchedule(ctx, deps, userId, 0, platform);
 }
 
 async function schedulePicker(ctx: Context, deps: BotDeps, userId: number, sourceId: number): Promise<void> {
@@ -1528,7 +1535,7 @@ function toastFor(data: string, lang: Lang): string | undefined {
   if (data.startsWith(cb.schedSetAll)) return toast.scheduleSet;
   if (data.startsWith(cb.schedSet)) return toast.scheduleSet;
   // The list, its pager and the bulk picker answer silently; only a cadence change deserves a toast.
-  if (data.startsWith(cb.schedOpen) || data.startsWith(cb.schedPage) || data === cb.schedAll) return undefined;
+  if (data.startsWith(cb.schedOpen) || data.startsWith(cb.schedPage) || data.startsWith(cb.schedFilter) || data === cb.schedAll) return undefined;
   // The picker repaints itself; every tap is silent.
   if (data.startsWith(cb.typesOpen) || data.startsWith(cb.typesToggle) || data === cb.typesDone || data === cb.typesAll || data === cb.typesBack) return undefined;
   // The keyword screens repaint themselves too (ADR-020).

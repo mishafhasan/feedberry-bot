@@ -295,13 +295,13 @@ export function s7ActionRow(card: { id: number; enabled: boolean; platform: stri
 }
 
 /** Filters sit under the cards; four chips per row, the active one in the accent color. */
-export function s7FilterRows(platforms: string[], active: string | null, lang: Lang = 'en'): string[] {
+export function s7FilterRows(platforms: string[], active: string | null, lang: Lang = 'en', prefix = 'src:filter:'): string[] {
   if (platforms.length === 0) return [];
   const chips = [
-    { label: esc(t(lang, 'btn.all')), data: 'src:filter:all', on: active === null },
+    { label: esc(t(lang, 'btn.all')), data: `${prefix}all`, on: active === null },
     ...platforms.map((platform) => ({
       label: `${platformIcon(platform)} ${esc(CHIPS[platform] ?? platform.slice(0, 2).toUpperCase())}`,
-      data: `src:filter:${platform}`,
+      data: `${prefix}${platform}`,
       on: platform === active,
     })),
   ];

@@ -2,7 +2,7 @@ import { InlineKeyboard } from 'grammy';
 import type { SourceCard } from '../../db/repos/subscriptions.ts';
 import { t, type Lang } from '../i18n/index.ts';
 import { backKeyboard } from '../keyboards.ts';
-import { CHIPS, esc, platformIcon, rangeLabel, s7PagerRow, S7_DIVIDER } from '../texts.ts';
+import { CHIPS, esc, platformIcon, rangeLabel, s7FilterRows, s7PagerRow, S7_DIVIDER } from '../texts.ts';
 import { PAGE_SIZE } from './my-sources.ts';
 
 /** S16 cadence choices in minutes; `null` (sent as 0) is the 08:00/20:00 default of §4.3. */
@@ -27,7 +27,7 @@ export function cadenceLabel(minutes: number | null, lang: Lang = 'en'): string 
  * message for the same reason My Sources is one — a chip, a linked name and a rule per source read as
  * the list they are, where a wall of keyboard rows only reads as a wall.
  */
-export function scheduleListView(params: { cards: SourceCard[]; offset: number; total: number; page: number; lang?: Lang }): ScheduleView {
+export function scheduleListView(params: { cards: SourceCard[]; offset: number; total: number; page: number; platforms?: string[]; active?: string | null; lang?: Lang }): ScheduleView {
   const lang = params.lang ?? 'en';
   const pages = Math.max(1, Math.ceil(params.total / PAGE_SIZE));
   const shown = params.total === 0 ? t(lang, 'schedule.empty') : rangeLabel(params.offset, params.cards.length, params.total, lang);
@@ -40,6 +40,8 @@ export function scheduleListView(params: { cards: SourceCard[]; offset: number; 
       `<tg-button-row align="left"><tg-button type="callback_data" data="src:sched:${card.source_id}">🕒 ${esc(cadenceLabel(card.interval_minutes, lang))}</tg-button></tg-button-row>`,
     );
   }
+  const filters = s7FilterRows(params.platforms ?? [], params.active ?? null, lang, 'sched:filter:');
+  if (filters.length > 0) parts.push(S7_DIVIDER, ...filters);
   // One bulk row, then the pager: every source at once is a single tap away.
   if (params.total > 0) {
     parts.push(S7_DIVIDER, `<tg-button-row align="left"><tg-button type="callback_data" data="sched:all">${esc(t(lang, 'schedule.allSources'))}</tg-button></tg-button-row>`);

@@ -28,14 +28,24 @@ const card = (overrides: Partial<SourceCard> = {}): SourceCard => ({
 const blog = card({ subscription_id: 2, source_id: 7, platform: 'rss', canonical_url: 'https://blog.test', title: 'Blog', interval_minutes: 60 });
 
 test('S16 rich list: a heading, a rule, then each source with its cadence pill', () => {
-  const view = scheduleListView({ cards: [card(), blog], offset: 0, total: 2, page: 0 });
+  const view = scheduleListView({ cards: [card(), blog], offset: 0, total: 2, page: 0, platforms: ['instagram', 'rss'], active: null });
 
   assert.match(view.html, /<p><b>⏰ Check schedule<\/b><br\/>Showing 1–2 of 2<br\/><i>Choose a source/);
   assert.match(view.html, /<a href="https:\/\/instagram.com\/cristiano">Cristiano Ronaldo<\/a><\/b> \| IG<br\/>Current: 08:00 &amp; 20:00/);
   assert.match(view.html, /data="src:sched:538644">🕒 08:00 &amp; 20:00<\/tg-button>/);
   assert.match(view.html, /data="src:sched:7">🕒 every 1 h<\/tg-button>/);
   assert.match(view.html, /data="sched:all">🌐 All sources<\/tg-button>/);
-  assert.equal(view.html.match(/<hr\/>/g)?.length, 3, 'a rule above each card and one before the bulk row');
+  assert.match(view.html, /data="sched:filter:all"/);
+  assert.match(view.html, /data="sched:filter:instagram"/);
+  assert.equal(view.html.match(/<hr\/>/g)?.length, 4, 'a rule above each card, one above the filters, and one before the bulk row');
+});
+
+test('S16 platform chips use the schedule callback and never show destination chips', () => {
+  const view = scheduleListView({ cards: [card()], offset: 0, total: 1, page: 0, platforms: ['instagram', 'rss'], active: 'instagram' });
+
+  assert.match(view.html, /style="primary" data="sched:filter:instagram"/);
+  assert.doesNotMatch(view.html, /style="primary" data="sched:filter:all"/);
+  assert.doesNotMatch(view.html, /src:dest:/, 'destination filtering belongs to My Sources only');
 });
 
 test('S16 keeps Back — and nothing else — in the keyboard', () => {

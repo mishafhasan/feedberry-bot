@@ -29,8 +29,8 @@ export function mySourcesView(params: {
   const pages = Math.max(1, Math.ceil(params.total / PAGE_SIZE));
   const destination = params.destination ?? null;
 
-  // The reference rules off the header, then puts each card's pills directly under that card.
-  const parts = [s7HeaderHtml(rangeLabel(params.offset, params.cards.length, params.total, lang), lang, destination)];
+  // The reference rules off the header, with the destination chips kept directly under it.
+  const parts = [s7HeaderHtml(rangeLabel(params.offset, params.cards.length, params.total, lang), lang, destination), s7DestinationRow(destination, lang)];
   if (params.cards.length > 0) parts.push(S7_DIVIDER);
   for (const card of params.cards) {
     parts.push(
@@ -52,7 +52,6 @@ export function mySourcesView(params: {
     );
   }
   parts.push(...s7FilterRows(params.platforms, params.active, lang));
-  parts.push(s7DestinationRow(destination, lang));
   const pager = s7PagerRow(params.page, pages);
   if (pager !== null) parts.push(pager);
 
