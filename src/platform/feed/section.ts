@@ -1,7 +1,8 @@
+import { JSDOM } from 'jsdom';
 import { Coded, E, isCoded } from '../errors.ts';
 import { HTML_LIMIT, type Http } from '../http.ts';
 import { decodeEntities, discoverAlternates, fetchAndParse, handleFeedStatus, parseFeed, type FeedItem, type ParsedFeed } from './native.ts';
-import type { SourceRef } from '../registry.ts';
+import { isListingUrl, type SourceRef } from '../registry.ts';
 
 /** Feed paths the common CMS families answer on; `/feed/` and `/rss` cover most of them. */
 const SUFFIXES = ['/feed/', '/rss', '/rss.xml', '/feed.xml', '/index.xml', '/atom.xml'];
@@ -15,15 +16,31 @@ const MAX_MS = 60_000;
 /** A section word shorter than this matches too much in a URL to be evidence; a section id always counts. */
 const MIN_KEY = 4;
 
+/** A page-backed JSON-LD listing is bounded like a sitemap, not an unbounded HTML scrape. */
+const LISTING_ITEMS = 50;
+
 /**
  * Stage 2 for a section source (ARCHITECTURE §5.3): the feed of one category of a site.
  * A category page rarely names its own feed, so the section proves itself in order through the feed
- * the page scopes to itself, the site-wide feed it filters down to the section, the conventional
- * path under the section, an alias the page links (`/news/technology`), or a feed directory.
+ * the page scopes to itself, collection or conventional paths, an alias the page links
+ * (`/news/technology`), a feed directory, its JSON-LD listing, and only then a filtered site feed.
  */
 export async function fetchSectionFeed(http: Http, ref: SourceRef, section: string): Promise<ParsedFeed> {
   // A stored feed already answered for this source; only an unscoped one needs the filter again.
   if (ref.feedUrl !== null) {
+    if (samePage(ref.feedUrl, ref.canonicalUrl) && isListingUrl(section)) {
+      const page = await http(ref.feedUrl, { maxBytes: HTML_LIMIT, timeoutMs: MAX_MS });
+      handleFeedStatus(page.status);
+      if (/xml/.test(page.contentType) || page.body.trimStart().startsWith('<?xml')) {
+        const kept = usable({ ...parseFeed(page.body, page.url), feedUrl: page.url }, section, ref.canonicalUrl);
+        if (kept === null) throw new Coded(E.NO_FEED, `nothing in ${section}`);
+        return kept;
+      }
+      const listing = jsonLdFeed(page.body, page.url);
+      const kept = listing === null ? null : usable(listing, section, ref.canonicalUrl);
+      if (kept === null) throw new Coded(E.NO_FEED, `nothing in ${section}`);
+      return kept;
+    }
     const kept = usable(await fetchAndParse(http, ref.feedUrl, MAX_MS), section, ref.canonicalUrl);
     if (kept === null) throw new Coded(E.NO_FEED, `nothing in ${section}`);
     return kept;
@@ -39,11 +56,10 @@ export async function fetchSectionFeed(http: Http, ref: SourceRef, section: stri
 
   const alternates = discoverAlternates(page.body, page.url);
   const origin = originOf(page.url);
-  const candidates = [
+  const key = sectionKeys(section).at(-1);
+  const scoped = [
     ...alternates.filter((url) => isScoped(url, section)),
-    // A category feed can be a 3 MB, 30 s download; the site-wide feed answers in a second and the
-    // item filter still proves the section, so the cheap evidence is asked first.
-    ...['/feed/', '/rss'].map((suffix) => new URL(suffix, origin).toString()),
+    ...(key === undefined ? [] : [new URL(`/api/v1/collections/${encodeURIComponent(key)}.rss`, origin).toString()]),
     ...SUFFIXES.map((suffix) => new URL(section + suffix, origin).toString()),
     ...aliasBases(page.body, page.url, section).flatMap((base) => [`${base}/rss.xml`, `${base}/feed/`]),
   ];
@@ -66,14 +82,27 @@ export async function fetchSectionFeed(http: Http, ref: SourceRef, section: stri
     }
   };
 
-  for (const url of candidates) {
+  for (const url of scoped) {
     const feed = await attempt(url);
     if (feed !== null) return feed;
   }
 
-  // A page that lists the site's feeds names the section's own feed, usually by its id. The site-wide
-  // feed is the last resort, because it needs the item filter on every later check.
-  for (const url of [...(await directoryFeeds(http, page.body, page.url, section, remaining, alternates)), ...alternates]) {
+  // A page that lists the site's feeds names the section's own feed, usually by its id.
+  for (const url of await directoryFeeds(http, page.body, page.url, section, remaining, alternates)) {
+    const feed = await attempt(url);
+    if (feed !== null) return feed;
+  }
+
+  // Some category pages publish their posts only as schema.org JSON-LD. The URL must already call
+  // itself a listing, so an article's related-items list can never become its source.
+  if (isListingUrl(section)) {
+    const listing = jsonLdFeed(page.body, page.url);
+    const kept = listing === null ? null : usable(listing, section, ref.canonicalUrl);
+    if (kept !== null) return kept;
+  }
+
+  // The site-wide feed is the last resort, because it needs the item filter on every later check.
+  for (const url of [...alternates, ...['/feed/', '/rss'].map((suffix) => new URL(suffix, origin).toString())]) {
     const feed = await attempt(url);
     if (feed !== null) return feed;
   }
@@ -219,6 +248,96 @@ function links(html: string, shape: RegExp, baseUrl: string, limit: number): str
   }
   return found;
 }
+
+type JsonObject = Record<string, unknown>;
+
+/** A category page's machine-readable post list, used only when no scoped RSS feed answered. */
+function jsonLdFeed(html: string, pageUrl: string): ParsedFeed | null {
+  const dom = new JSDOM(html, { url: pageUrl });
+  try {
+    const titles = anchorTitles(dom.window.document, pageUrl);
+    for (const script of dom.window.document.querySelectorAll('script[type="application/ld+json"]')) {
+      let data: unknown;
+      try {
+        data = JSON.parse(script.textContent ?? '');
+      } catch {
+        continue;
+      }
+      const list = findItemList(data);
+      if (list === null) continue;
+      const elements = Array.isArray(list.itemListElement) ? list.itemListElement : [];
+      const items: FeedItem[] = [];
+      const seen = new Set<string>();
+      for (const element of elements) {
+        if (items.length >= LISTING_ITEMS) break;
+        if (!isObject(element)) continue;
+        const item = isObject(element.item) ? element.item : element;
+        const rawLink = item.url ?? element.url;
+        if (typeof rawLink !== 'string') continue;
+        let link: string;
+        try {
+          const url = new URL(decodeEntities(rawLink), pageUrl);
+          if (url.protocol !== 'http:' && url.protocol !== 'https:') continue;
+          link = url.toString();
+        } catch {
+          continue;
+        }
+        if (seen.has(link)) continue;
+        seen.add(link);
+        const publishedAt = Date.parse(stringValue(item.datePublished ?? item.dateModified));
+        items.push({
+          guid: link,
+          link,
+          title: stringValue(item.name ?? item.headline ?? element.name) || titles.get(link) || '',
+          publishedAt: Number.isNaN(publishedAt) ? null : publishedAt,
+          summary: null,
+          media: [],
+        });
+      }
+      if (items.length > 0) return { title: stringValue(list.name) || null, avatarUrl: null, items, feedUrl: pageUrl };
+    }
+    return null;
+  } finally {
+    dom.window.close();
+  }
+}
+
+function findItemList(value: unknown): JsonObject | null {
+  const pending: unknown[] = [value];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (Array.isArray(current)) {
+      for (const entry of current) pending.push(entry);
+      continue;
+    }
+    if (!isObject(current)) continue;
+    const types = Array.isArray(current['@type']) ? current['@type'] : [current['@type']];
+    if (types.some((type) => typeof type === 'string' && /(^|\W)ItemList($|\W)/i.test(type))) return current;
+    pending.push(current['@graph'], current.mainEntity);
+  }
+  return null;
+}
+
+/** JSON-LD often lists only URLs; the category page's link text supplies their titles. */
+function anchorTitles(document: Document, pageUrl: string): Map<string, string> {
+  const titles = new Map<string, string>();
+  for (const anchor of document.querySelectorAll('a[href]')) {
+    try {
+      const url = new URL(anchor.getAttribute('href') ?? '', pageUrl).toString();
+      const title = (anchor.textContent ?? '').replace(/\s+/g, ' ').trim();
+      if (title !== '' && !titles.has(url)) titles.set(url, title);
+    } catch {
+      // A broken anchor cannot title a JSON-LD item.
+    }
+  }
+  return titles;
+}
+
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const stringValue = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
 
 function sectionKeys(section: string): string[] {
   return section

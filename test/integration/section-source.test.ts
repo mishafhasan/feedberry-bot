@@ -248,3 +248,73 @@ test('M31: a listing whose site publishes no feed offers the download, never a d
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
+
+const BBC_TOPIC = 'https://bbc.com/tamil/topics/c7zp5zgxggdt';
+const BBC_TOPIC_ARTICLE = 'https://www.bbc.com/tamil/articles/c69q80xyyzwzo';
+const MAALA = 'https://maalaimalar.com/technology';
+const MAALA_FEED = 'https://maalaimalar.com/api/v1/collections/technology.rss';
+const MAALA_SITE_FEED = 'https://maalaimalar.com/feed/';
+
+const bbcTopicPage = `<html><head><script type="application/ld+json">${JSON.stringify({
+  '@context': 'https://schema.org',
+  '@graph': [{ '@type': 'ItemList', name: 'BBC News தமிழ்', itemListElement: [{ '@type': 'ListItem', url: BBC_TOPIC_ARTICLE }] }],
+})}</script></head><body><a href="${BBC_TOPIC_ARTICLE}">A Tamil technology story</a></body></html>`;
+
+const maalaCategoryFeed = `<?xml version="1.0"?><rss version="2.0"><channel><title>Technology</title>
+  <item><title>Category own post</title><link>https://www.maalaimalar.com/technology/own-post</link><guid>m1</guid></item>
+  <item><title>Another category post</title><link>https://www.maalaimalar.com/technology/another-post</link><guid>m2</guid></item>
+</channel></rss>`;
+
+const maalaSiteFeed = `<?xml version="1.0"?><rss version="2.0"><channel><title>Maalaimalar</title>
+  <item><title>Site-wide technology post</title><link>https://www.maalaimalar.com/technology/from-site</link><guid>site-tech</guid><category>Technology</category></item>
+  <item><title>Cinema post</title><link>https://www.maalaimalar.com/cinema/other</link><guid>site-cinema</guid></item>
+</channel></rss>`;
+
+test('M37: BBC topic and Maalaimalar category stay scoped through preview and storage', async () => {
+  const api = await fakeBotApi();
+  const dir = mkdtempSync(join(tmpdir(), 'feedberry-category-regressions-'));
+  const cfg = parseConfig({ BOT_TOKEN: TOKEN, ADMIN_CHAT_ID: '1', RSSHUB_BASE, CALLBACK_INTERVAL_MS: '0', ADD_INTERVAL_MS: '0' });
+  const db = openDb(join(dir, 'bot.db'));
+  allowUser(db, USER_ID);
+  let updateId = 1;
+  const http: Http = async (url) => {
+    if (url === BBC_TOPIC) return { status: 200, url, contentType: 'text/html', body: bbcTopicPage };
+    if (url === MAALA) return { status: 200, url, contentType: 'text/html', body: page('') };
+    if (url === MAALA_FEED) return { status: 200, url, contentType: 'application/rss+xml', body: maalaCategoryFeed };
+    if (url === MAALA_SITE_FEED) return { status: 200, url, contentType: 'application/rss+xml', body: maalaSiteFeed };
+    throw new Error(`unexpected fetch ${url}`);
+  };
+
+  try {
+    const bot = createBot({ cfg, db, apiRoot: api.apiRoot, http });
+    await bot.init();
+    await bot.handleUpdate(startUpdate(updateId++, USER_ID));
+    const personal = db.prepare("SELECT id FROM chats WHERE type = 'private'").get() as { id: number };
+
+    await bot.handleUpdate(textUpdate(updateId++, USER_ID, 'https://www.bbc.com/tamil/topics/c7zp5zgxggdt'));
+    const bbcPreview = String(api.last('sendMessage')?.body.text ?? '');
+    assert.match(bbcPreview, /A Tamil technology story/, 'the topic’s JSON-LD posts open the category preview');
+    assert.doesNotMatch(bbcPreview, /publishes no feed/);
+    await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, `add:dest:${personal.id}`));
+    await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, 'add:save'));
+    const bbcStored = row(db, BBC_TOPIC);
+    assert.equal(bbcStored.canonical_url, BBC_TOPIC);
+    assert.equal(bbcStored.feed_url, BBC_TOPIC, 'the page-backed JSON-LD listing is stored, not the site feed');
+
+    resetSession(USER_ID);
+    await bot.handleUpdate(textUpdate(updateId++, USER_ID, 'https://www.maalaimalar.com/technology'));
+    const maalaPreview = String(api.last('sendMessage')?.body.text ?? '');
+    assert.match(maalaPreview, /Category own post/, 'the category collection supplies the preview');
+    assert.doesNotMatch(maalaPreview, /Site-wide technology post/, 'site-wide posts never leak into the category');
+    await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, `add:dest:${personal.id}`));
+    await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, 'add:save'));
+    const maalaStored = row(db, MAALA);
+    assert.equal(maalaStored.canonical_url, MAALA);
+    assert.equal(maalaStored.feed_url, MAALA_FEED, 'the category collection is what later checks read');
+    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM posts').get() as { n: number }).n, 3, 'only the topic post and two category posts are stored');
+  } finally {
+    db.close();
+    await api.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});

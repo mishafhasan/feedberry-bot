@@ -32,6 +32,7 @@ const rss = (items: string, title = 'Science'): string => `<?xml version="1.0"?>
 const item = (link: string, categories = ''): string => `<item><title>${link}</title><link>${link}</link><guid>${link}</guid>${categories}</item>`;
 const html = (links: string): string => `<html><head>${links}</head><body></body></html>`;
 const alternate = (href: string): string => `<link rel="alternate" type="application/rss+xml" href="${href}">`;
+const itemList = (urls: string[]): string => `<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@graph': [{ '@type': 'ItemList', name: 'Topic', itemListElement: urls.map((url) => ({ '@type': 'ListItem', url })) }] })}</script>`;
 
 test('section feed: the feed the page scopes to itself answers, and nothing else is tried', async () => {
   const seen: string[] = [];
@@ -46,7 +47,7 @@ test('section feed: the feed the page scopes to itself answers, and nothing else
   assert.equal(feed.feedUrl, FEED, 'the discovered feed is what a later check stores');
 });
 
-test('section feed: the conventional path under the section answers when the page names no feed', async () => {
+test('section feed: the conventional path under the section answers before site-wide guesses', async () => {
   const seen: string[] = [];
   const page = 'https://site.test/category/science';
   const sectionFeed = `${page}/feed/`;
@@ -58,25 +59,26 @@ test('section feed: the conventional path under the section answers when the pag
 
   assert.equal(feed.items.length, 1);
   assert.equal(feed.feedUrl, sectionFeed);
-  assert.deepEqual(seen, [PAGE, 'https://site.test/feed/', 'https://site.test/rss', sectionFeed], 'the site feed is cheap evidence, then the path under the section');
+  assert.deepEqual(seen, [PAGE, 'https://site.test/api/v1/collections/science.rss', sectionFeed], 'a scoped feed is proved before the site is considered');
 });
 
-test('section feed: a fast site-wide feed proves the section before a slow category feed', async () => {
-  // sammobile.com/news: the category feed is 3 MB and takes half a minute; the site feed answers in
-  // a second and every item already lives under /news, which is the proof the section needs.
+test('section feed: a category feed wins over a fast site-wide feed that also matches', async () => {
   const page = 'https://site.test/news';
   const siteFeed = 'https://site.test/feed/';
-  const slow = `${page}/feed/`;
+  const categoryFeed = `${page}/feed/`;
+  const seen: string[] = [];
   const http: Http = async (url) => {
+    seen.push(url);
     if (url === page) return { status: 200, url, contentType: 'text/html', body: html('') };
-    if (url === siteFeed) return { status: 200, url, contentType: 'application/rss+xml', body: rss(item('https://site.test/news/a')) };
-    if (url === slow) throw new Coded(E.FEED_DOWN, 'timeout');
+    if (url === siteFeed) return { status: 200, url, contentType: 'application/rss+xml', body: rss(item('https://site.test/news/from-site')) };
+    if (url === categoryFeed) return { status: 200, url, contentType: 'application/rss+xml', body: rss(item('https://site.test/news/from-category')) };
     throw new Coded(E.NO_FEED, `nothing at ${url}`);
   };
 
   const feed = await fetchSectionFeed(http, { ...section, canonicalUrl: page, externalId: 'site.test' }, '/news');
-  assert.equal(feed.feedUrl, siteFeed);
-  assert.equal(feed.items.length, 1);
+  assert.equal(feed.feedUrl, categoryFeed);
+  assert.deepEqual(feed.items.map((entry) => entry.guid), ['https://site.test/news/from-category']);
+  assert.ok(!seen.includes(siteFeed), 'the site-wide feed is not stored when the category has its own');
 });
 
 test('section feed: an alias the page links to itself carries the feed (bbc.com/technology → /news/technology)', async () => {
@@ -99,6 +101,78 @@ test('section feed: an alias the page links to itself carries the feed (bbc.com/
   assert.ok(seen.includes(aliasFeed), 'the alias feed was tried');
   assert.equal(feed.feedUrl, aliasFeed);
   assert.equal(feed.items.length, 1);
+});
+
+test('section feed: a collection RSS is the category feed, never the site-wide fallback', async () => {
+  const page = 'https://maalaimalar.com/technology';
+  const siteFeed = 'https://maalaimalar.com/feed/';
+  const collectionFeed = 'https://maalaimalar.com/api/v1/collections/technology.rss';
+  const seen: string[] = [];
+  const body = rss(`${item('https://www.maalaimalar.com/technology/from-site', '<category>Technology</category>')}${item('https://www.maalaimalar.com/cinema/other')}`);
+  const http: Http = async (url) => {
+    seen.push(url);
+    if (url === page) return { status: 200, url, contentType: 'text/html', body: html('') };
+    if (url === siteFeed) return { status: 200, url, contentType: 'application/rss+xml', body };
+    if (url === collectionFeed) return { status: 200, url, contentType: 'application/rss+xml', body: rss(item('https://www.maalaimalar.com/technology/own-post')) };
+    throw new Coded(E.NO_FEED, `nothing at ${url}`);
+  };
+
+  const feed = await fetchSectionFeed(http, { ...section, canonicalUrl: page, externalId: 'www.maalaimalar.com' }, '/technology');
+  assert.equal(feed.feedUrl, collectionFeed);
+  assert.deepEqual(feed.items.map((entry) => entry.guid), ['https://www.maalaimalar.com/technology/own-post']);
+  assert.ok(!seen.includes(siteFeed), 'the matching site-wide item cannot hide the collection feed');
+});
+
+test('section feed: a topic page’s JSON-LD ItemList supplies its posts when no RSS exists', async () => {
+  const page = 'https://bbc.com/tamil/topics/c7zp5zgxggdt';
+  const article = 'https://www.bbc.com/tamil/articles/c69q80xyyzwzo';
+  const body = `<html><head>${itemList([article])}</head><body><a href="${article}">A Tamil technology story</a></body></html>`;
+  const feed = await fetchSectionFeed(stubHttp({ [page]: { status: 200, body } }, []), { ...section, canonicalUrl: page, externalId: 'www.bbc.com' }, '/tamil/topics/c7zp5zgxggdt');
+
+  assert.equal(feed.feedUrl, page);
+  assert.deepEqual(feed.items.map((entry) => entry.guid), [article]);
+  assert.equal(feed.items[0]?.title, 'A Tamil technology story');
+});
+
+test('section feed: a stored page-backed category feed is read again as JSON-LD', async () => {
+  const page = 'https://www.bbc.com/tamil/topics/c7zp5zgxggdt';
+  const article = 'https://www.bbc.com/tamil/articles/c69q80xyyzwzo';
+  const body = `<html><head>${itemList([article])}</head><body><a href="${article}">A Tamil technology story</a></body></html>`;
+  const stored = { ...section, canonicalUrl: 'https://bbc.com/tamil/topics/c7zp5zgxggdt', externalId: 'www.bbc.com', feedUrl: page };
+  const feed = await fetchSectionFeed(stubHttp({ [page]: { status: 200, body } }, []), stored, '/tamil/topics/c7zp5zgxggdt');
+
+  assert.equal(feed.feedUrl, page);
+  assert.deepEqual(feed.items.map((entry) => entry.guid), [article]);
+});
+
+test('section feed: a stored category URL that serves XML remains a feed', async () => {
+  const page = 'https://site.test/category/science';
+  const stored = { ...section, feedUrl: page };
+  const feed = await fetchSectionFeed(stubHttp({ [page]: { status: 200, contentType: 'application/rss+xml', body: rss(item('https://site.test/story/xml')) } }, []), stored, '/category/science');
+
+  assert.equal(feed.feedUrl, page);
+  assert.deepEqual(feed.items.map((entry) => entry.guid), ['https://site.test/story/xml']);
+});
+
+test('section feed: malformed unclosed anchors do not hide a JSON-LD listing', async () => {
+  const page = 'https://bbc.com/tamil/topics/c7zp5zgxggdt';
+  const article = 'https://www.bbc.com/tamil/articles/c69q80xyyzwzo';
+  const body = `<html><head>${itemList([article])}</head><body>${'<a href="/broken">'.repeat(500)}</body></html>`;
+  const started = Date.now();
+  const feed = await fetchSectionFeed(stubHttp({ [page]: { status: 200, body } }, []), { ...section, canonicalUrl: page, externalId: 'www.bbc.com' }, '/tamil/topics/c7zp5zgxggdt');
+
+  assert.deepEqual(feed.items.map((entry) => entry.guid), [article]);
+  assert.ok(Date.now() - started < 1000, 'malformed HTML parsing stays bounded');
+});
+
+test('section feed: an article page’s related ItemList never proves it is a category', async () => {
+  const article = 'https://site.test/news/a-quiet-return';
+  const related = 'https://site.test/news/related-story';
+  const body = `<html><head>${itemList([related])}</head><body><a href="${related}">Related</a></body></html>`;
+  await assert.rejects(
+    () => fetchSectionFeed(stubHttp({ [article]: { status: 200, body } }, []), { ...section, canonicalUrl: article, externalId: 'site.test' }, '/news/a-quiet-return'),
+    (err: unknown) => isCoded(err) && err.code === E.NO_FEED,
+  );
 });
 
 test('section feed: a feed directory the page links names the section feed by its id', async () => {
