@@ -70,7 +70,12 @@ async function resolvePublic(hostname: string): Promise<string> {
   if (hostname === 'localhost' || hostname.endsWith('.local')) throw new Coded(E.LINK_INVALID, 'local host');
   let address: string;
   try {
-    address = (await lookup(hostname)).address;
+    // The connect is pinned to this one address, and a Docker bridge or an Oracle VPC has no IPv6
+    // route: an AAAA answer there is ENETUNREACH, which the user reads as the source being down.
+    // Asking for the family is what holds: `all: true` came back AAAA-only in a container while the
+    // A record still answered a family-4 lookup.
+    // shortcut: an IPv6-only site is unreachable, upgrade when a deployed host routes IPv6.
+    address = (await lookup(hostname, { family: 4 })).address;
   } catch {
     throw new Coded(E.FEED_DOWN, `dns failure for ${hostname}`);
   }
