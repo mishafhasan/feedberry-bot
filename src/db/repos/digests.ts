@@ -71,6 +71,25 @@ export function digestSourceCount(db: Db, id: number): number {
   return (db.prepare('SELECT COUNT(DISTINCT sub.source_id) AS n FROM digest_sources ds JOIN subscriptions sub ON sub.id = ds.subscription_id WHERE ds.digest_id = ?').get(id) as { n: number }).n;
 }
 
+export interface DigestKeywordRule {
+  source_id: number;
+  keywords: string | null;
+  default_keywords: string | null;
+}
+
+/** Every selected subscription's filter, so the digest applies the same rules as scheduled delivery. */
+export function digestKeywordRules(db: Db, id: number): DigestKeywordRule[] {
+  return db
+    .prepare(
+      `SELECT DISTINCT sub.source_id, sub.keywords, u.default_keywords
+       FROM digest_sources ds
+       JOIN subscriptions sub ON sub.id = ds.subscription_id
+       JOIN users u ON u.id = sub.user_id
+       WHERE ds.digest_id = ?`,
+    )
+    .all(id) as unknown as DigestKeywordRule[];
+}
+
 /**
  * The digest's own RSS subscriptions, one page at a time. `selected` marks the rows the digest covers,
  * so the screen needs no second query per card.

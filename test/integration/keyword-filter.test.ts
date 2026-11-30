@@ -18,7 +18,7 @@ import { markPendingDelivery } from '../../src/db/repos/deliveries.ts';
 import { insertPosts } from '../../src/db/repos/posts.ts';
 import { upsertSource } from '../../src/db/repos/sources.ts';
 import { insertSubscription } from '../../src/db/repos/subscriptions.ts';
-import { ensureUser } from '../../src/db/repos/users.ts';
+import { ensureUser, setDefaultKeywords } from '../../src/db/repos/users.ts';
 import type { MediaEngine } from '../../src/media/media-engine.ts';
 import type { Http } from '../../src/platform/http.ts';
 import { parseFeed } from '../../src/platform/feed/native.ts';
@@ -159,6 +159,48 @@ test('a prompt never eats a menu tap, a link, or another row\'s tap', async () =
   }
 });
 
+test('an excluded word blocks its post while everything else still arrives', async () => {
+  const api = await fakeBotApi();
+  const dir = mkdtempSync(join(tmpdir(), 'feedberry-kw-'));
+  const config = cfg();
+  const db = openDb(join(dir, 'bot.db'));
+  allowUser(db, USER_ID);
+
+  try {
+    const user = ensureUser(db, USER_ID);
+    const chat = ensurePrivateChat(db, user.id, USER_ID);
+    const source = upsertSource(db, {
+      platform: 'rss',
+      canonicalUrl: 'https://blocked.test',
+      externalId: 'blocked.test',
+      feedUrl: FEED_URL,
+      strategy: 'native_rss',
+      title: 'Keyword Blog',
+      avatarUrl: null,
+    });
+    // A list of only blocks is a list: "everything except football" must not fall back to the default.
+    insertSubscription(db, { userId: user.id, sourceId: source.id, chatId: chat.id, deliver: true, nextSlotAt: null, keywords: '-football' });
+    for (const post of insertPosts(db, source.id, parseFeed(fixture, FEED_URL).items)) markPendingDelivery(db, post.id, chat.id);
+
+    const bot = createBot({ cfg: config, db, apiRoot: api.apiRoot, http });
+    await bot.init();
+    const { engine, urls } = recordingEngine();
+    const result = await deliverPending({ db, http, cfg: config, media: engine, thumbnail: async () => null, sender: new TelegramSender(bot.api) }, source.id);
+
+    assert.equal(result.delivered, 2, 'the blocked post is the only one dropped');
+    assert.equal(count(db, "SELECT COUNT(*) AS n FROM deliveries WHERE status = 'skipped'"), 1);
+    assert.deepEqual([...urls].sort(), ['https://keyword.test/ai-agents', 'https://keyword.test/roundup'], 'the blocked post costs no resolve');
+
+    // The screen keeps the dash the user typed, so a block never reads like a wanted word.
+    await bot.handleUpdate(commandUpdate(30, USER_ID, 'filter'));
+    assert.match(String(api.last('sendRichMessage')?.body.rich_message?.html ?? ''), /🏷 -football/);
+  } finally {
+    db.close();
+    await api.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
 test('the filter is per chat, and a skipped post stays skipped', async () => {
   const api = await fakeBotApi();
   const dir = mkdtempSync(join(tmpdir(), 'feedberry-kw-'));
@@ -200,6 +242,50 @@ test('the filter is per chat, and a skipped post stays skipped', async () => {
     const second = await deliverPending(deps, source.id);
     assert.equal(second.delivered, 0);
     assert.equal(count(db, "SELECT COUNT(*) AS n FROM deliveries WHERE status = 'skipped'"), 2, 'skipped is final');
+  } finally {
+    db.close();
+    await api.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('Download Mode blocks a post its user default excludes', async () => {
+  const api = await fakeBotApi();
+  const dir = mkdtempSync(join(tmpdir(), 'feedberry-kw-'));
+  const config = cfg();
+  const db = openDb(join(dir, 'bot.db'));
+  allowUser(db, USER_ID);
+  setDefaultKeywords(db, USER_ID, '-crypto');
+
+  try {
+    const media: MediaEngine = {
+      async resolve() {
+        return { items: [], title, artist: 'writer' };
+      },
+      async download() {
+        throw new Error('a blocked download must never reach the downloader');
+      },
+    };
+    let title = 'Crypto market update';
+    const bot = createBot({ cfg: config, db, apiRoot: api.apiRoot, http, media });
+    await bot.init();
+    await bot.handleUpdate(startUpdate(1, USER_ID));
+    await bot.handleUpdate(commandUpdate(2, USER_ID, 'download'));
+    const richBefore = api.calls.filter((call) => call.method === 'sendRichMessage').length;
+
+    await bot.handleUpdate(textUpdate(3, USER_ID, 'https://www.instagram.com/p/Blocked1/'));
+
+    assert.equal(api.calls.filter((call) => call.method === 'sendRichMessage').length, richBefore, 'the excluded post is not delivered');
+    assert.match(String(api.last('sendMessage')?.body.text ?? ''), /Blocked by your default keyword filter/);
+    assert.equal(count(db, "SELECT COUNT(*) AS n FROM deliveries WHERE status = 'skipped'"), 1);
+
+    // The header names the platform; a default rule must see the post's words, not that chrome.
+    setDefaultKeywords(db, USER_ID, '-instagram');
+    title = 'A quiet AI update';
+    await bot.handleUpdate(commandUpdate(4, USER_ID, 'download'));
+    await bot.handleUpdate(textUpdate(5, USER_ID, 'https://www.instagram.com/p/Allowed1/'));
+    assert.match(String(api.last('sendRichMessage')?.body.rich_message?.html ?? ''), /A quiet AI update/);
+    assert.equal(count(db, "SELECT COUNT(*) AS n FROM deliveries WHERE status = 'sent'"), 1);
   } finally {
     db.close();
     await api.close();
