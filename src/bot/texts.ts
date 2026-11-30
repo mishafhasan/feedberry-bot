@@ -77,6 +77,9 @@ export function downloadPrompt(lang: Lang = 'en'): string {
 /** After a successful download the chat stays usable: another link, or back to the menu. */
 export const downloadDone = (lang: Lang = 'en'): string => t(lang, 'done.download');
 
+/** A download the user default kept out is acknowledged, never reported as delivered. */
+export const downloadFiltered = (lang: Lang = 'en'): string => t(lang, 'done.filtered');
+
 /** A post link pasted outside a flow: offer the download, and the account when we can name it. */
 export const postLinkPrompt = (lang: Lang = 'en'): string => t(lang, 'prompt.postLink');
 

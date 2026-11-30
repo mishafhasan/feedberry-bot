@@ -1,11 +1,12 @@
 import { mkdir } from 'node:fs/promises';
 import { ownChat } from '../db/repos/chats.ts';
-import { commitDigestWindow, digestPosts, digestSourceCount, digestSourceIds, digestTimezone, dropStaleWindow, getDigest, pinDigestWindow } from '../db/repos/digests.ts';
+import { commitDigestWindow, digestKeywordRules, digestPosts, digestSourceCount, digestSourceIds, digestTimezone, dropStaleWindow, getDigest, pinDigestWindow } from '../db/repos/digests.ts';
 import { recordEvent } from '../db/repos/events.ts';
 import { getSource } from '../db/repos/sources.ts';
 import { log } from '../obs/log.ts';
 import { Coded, E } from '../platform/errors.ts';
 import { cleanupWorkDir, workDirFor } from '../pipeline/cleanup.ts';
+import { effectiveKeywords, passesFilter } from '../pipeline/keyword-filter.ts';
 import { mediaSignal } from '../pipeline/prepare-media.ts';
 import { runFetchSource, type RunDeps } from '../pipeline/run.ts';
 import { payloadOf, type MessagePlan } from '../render/message-plan.ts';
@@ -65,7 +66,15 @@ export async function runDigest(deps: RunDeps, digestId: number, now = Date.now(
     // bound is strict, so pinning at `now` would push every one of them into tomorrow's digest.
     const windowEnd = pinDigestWindow(deps.db, digestId, now + 1);
     const from = Math.max(digest.last_window_end ?? 0, windowEnd - DIGEST_WINDOW_MS);
-    const posts = digestPosts(deps.db, digestId, from, windowEnd);
+    // ADR-020: a digest covers the same posts the subscription filter allows, before the cap spends
+    // a summary slot. Two subscriptions on one source are an OR: any selected rule that passes wins.
+    const rulesBySource = new Map<number, string[][]>();
+    for (const rule of digestKeywordRules(deps.db, digestId)) {
+      rulesBySource.set(rule.source_id, [...(rulesBySource.get(rule.source_id) ?? []), effectiveKeywords(rule.keywords, rule.default_keywords)]);
+    }
+    const posts = digestPosts(deps.db, digestId, from, windowEnd).filter((post) =>
+      (rulesBySource.get(post.source_id) ?? [[]]).some((keywords) => passesFilter(payloadOf(post.payload_json), keywords)),
+    );
     const summarised = posts.slice(0, cfg.maxPosts);
     const overflow = posts.slice(cfg.maxPosts);
     const titles = new Map<number, string | null>();

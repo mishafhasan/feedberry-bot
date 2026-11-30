@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { test } from 'node:test';
 import { parseFeed } from '../../src/platform/feed/native.ts';
-import { effectiveKeywords, formatKeywords, parseKeywords, passesFilter, type FilterText } from '../../src/pipeline/keyword-filter.ts';
+import { effectiveKeywords, formatKeywords, keywordRules, parseKeywords, passesFilter, type FilterText } from '../../src/pipeline/keyword-filter.ts';
 
 const fixture = readFileSync(new URL('../fixtures/keyword-feed.rss', import.meta.url), 'utf8');
 const post = (over: Partial<FilterText> = {}): FilterText => ({ title: '', summary: null, categories: [], ...over });
@@ -48,11 +48,43 @@ test('filter: a captured RSS feed keeps its tags and they match', () => {
   assert.equal(passesFilter(third!, ['football final']), true);
 });
 
+test('filter: a leading dash blocks a post the wanted word would have passed', () => {
+  const item = post({ title: 'AI agents take over the newsroom', summary: 'Crypto prices moved too.' });
+  assert.equal(passesFilter(item, ['ai']), true);
+  assert.equal(passesFilter(item, ['ai', '-crypto']), false, 'the block wins over the wanted word');
+  assert.equal(passesFilter(item, ['-crypto']), false, 'a list of only blocks keeps everything else');
+  assert.equal(passesFilter(post({ title: 'Weekly roundup' }), ['-crypto']), true);
+});
+
+test('filter: a blocked word is case-insensitive, may be a phrase and matches tags', () => {
+  assert.equal(passesFilter(post({ title: 'Weekly Roundup' }), ['-weekly roundup']), false);
+  assert.equal(passesFilter(post({ title: 'AI news' }), ['-AI']), false);
+  // The third fixture item says neither "sport" in its title nor its body: the tag blocks it.
+  assert.equal(passesFilter(post({ title: 'Football final', categories: ['Sport'] }), ['-sport']), false);
+});
+
+test('filter: phrases and punctuation stay literal', () => {
+  assert.equal(passesFilter(post({ title: 'A local models roundup' }), ['local models']), true);
+  assert.equal(passesFilter(post({ title: 'C++ and C# in 2026' }), ['c++']), true);
+  assert.equal(passesFilter(post({ title: 'C++ and C# in 2026' }), ['c#']), true);
+  assert.equal(passesFilter(post({ title: 'Ai news' }), ['a.b']), false, 'a dot is not a wildcard');
+});
+
+test('filter: a bare dash and stray separators block nothing', () => {
+  assert.equal(passesFilter(post({ title: 'Anything at all' }), ['-', ' - ', '', '   ']), true);
+});
+
+test('filter: keywordRules splits wanted from blocked words in lowercase', () => {
+  assert.deepEqual(keywordRules(parseKeywords(' AI, -Crypto ,, -')), { include: ['ai'], exclude: ['crypto'] });
+  assert.deepEqual(keywordRules([]), { include: [], exclude: [] });
+});
+
 test('filter: parseKeywords trims, drops blanks, dedupes and keeps the user spelling', () => {
   assert.deepEqual(parseKeywords(' AI, telegram ,, ai '), ['AI', 'telegram']);
   assert.deepEqual(parseKeywords(null), []);
   assert.equal(formatKeywords([]), null);
   assert.equal(formatKeywords(['ai', 'telegram']), 'ai,telegram');
+  assert.equal(formatKeywords(parseKeywords('-spam, ai')), '-spam,ai', 'a block round-trips with its dash');
 });
 
 test('filter: a row own list wins over the user default', () => {

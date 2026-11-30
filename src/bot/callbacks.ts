@@ -25,7 +25,7 @@ import { resolveProfile } from '../pipeline/resolve-source.ts';
 import { fetchPageSource, fetchSourceFeed } from '../pipeline/fetch-feed.ts';
 import { addSource, assertWithinSourceLimit } from '../pipeline/dedupe.ts';
 import { ladderFor, mediaSignal, prepareMedia, resolveWithRetry, withPosters } from '../pipeline/prepare-media.ts';
-import { formatKeywords } from '../pipeline/keyword-filter.ts';
+import { formatKeywords, effectiveKeywords, passesFilter } from '../pipeline/keyword-filter.ts';
 import { renderDownload } from '../pipeline/render-post.ts';
 import { feedPhotos } from '../pipeline/run.ts';
 import { MEDIA_FROM_FEED } from '../pipeline/classify-media.ts';
@@ -37,7 +37,7 @@ import { recordDelivery } from '../pipeline/record-delivery.ts';
 import { cleanupWorkDir, workDirFor } from '../pipeline/cleanup.ts';
 import { enqueue, PRIORITY } from '../jobs/queue.ts';
 import { digestSlot, slotAfter } from '../scheduler/slots.ts';
-import type { TelegramSender } from '../telegram/api.ts';
+import { plainText, type TelegramSender } from '../telegram/api.ts';
 import { morePayload } from '../telegram/more.ts';
 import { targetOf } from '../telegram/target.ts';
 import { PREVIEW_TTL_MS, getSession, resetSession, setSession, type LastError, type PendingSource, type S7State } from './session.ts';
@@ -60,7 +60,7 @@ import { digestChatView, digestLanguageView, digestSourcesView, digestTimeView, 
 import { contentTypePickerView } from './screens/content-type-picker.ts';
 import { ADM } from './screens/admin-screens.ts';
 import { langFor, t, type Lang } from './i18n/index.ts';
-import { actionToast, downloadDone, downloadPrompt, errorText, esc, feedSourceTitle, genericToast, linkInvalid, linkRequired, oneLink, postLinkPrompt, sourceBody } from './texts.ts';
+import { actionToast, downloadDone, downloadFiltered, downloadPrompt, errorText, esc, feedSourceTitle, genericToast, linkInvalid, linkRequired, oneLink, postLinkPrompt, sourceBody } from './texts.ts';
 
 /** callback_data values (ARCHITECTURE §7.2). */
 export const cb = {
@@ -1045,6 +1045,30 @@ export async function verifyAndStoreChat(ctx: Context, deps: BotDeps, tgChatId: 
   }
 }
 
+/**
+ * Download Mode has no subscription, so the user default is its filter. A blocked link is
+ * acknowledged, never silently reported as delivered, and still counts in the downloads ledger.
+ */
+async function stopFilteredDownload(ctx: Context, deps: BotDeps, userId: number, chatId: number, text: string): Promise<boolean> {
+  const user = ensureUser(deps.db, userId);
+  const keywords = effectiveKeywords(null, user.default_keywords);
+  if (passesFilter({ title: text, summary: null }, keywords)) return false;
+
+  const lang = langOf(deps, userId);
+  recordDelivery(deps.db, { postId: null, chatId, status: 'skipped', parts: 0, messageIds: null, errorCode: null });
+  log('info', 'download_filtered', { user: userId });
+  setSession(userId, { state: 'idle', mode: undefined, chooser: undefined });
+  await ctx.reply(downloadFiltered(lang), { parse_mode: 'HTML', reply_markup: downloadResultKeyboard(lang, false) });
+  return true;
+}
+
+/** The title and lead the article renderer prints, without its source/header or IV-link chrome. */
+function articleFilterText(plan: MessagePlan): string {
+  if (plan.kind !== 'text') return '';
+  const blocks = plainText(plan.text).split('\n\n');
+  return blocks.slice(1, -1).join('\n\n');
+}
+
 async function retry(ctx: Context, deps: BotDeps, userId: number): Promise<void> {
   const last = getSession(userId).error;
   if (last?.kind === 'source') return runResolve(ctx, deps, userId, last.link);
@@ -1093,10 +1117,13 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
         tz: user.tz,
       });
       if (!article) throw new Coded(E.FEED_DOWN, 'article extraction failed');
+      const lang = langOf(deps, userId);
+      // A filtered article was already published: publishPage is part of extraction, not delivery.
+      // shortcut: a filtered link still writes its Instant View page, upgrade if that cost matters.
+      if (await stopFilteredDownload(ctx, deps, userId, chat.id, articleFilterText(article))) return;
       const ids = await deps.sender.send(article, target);
       recordDelivery(deps.db, { postId: null, chatId: chat.id, status: 'sent', parts: ids.length, messageIds: ids.join(','), errorCode: null });
       log('info', 'download_article', { user: userId, parts: ids.length });
-      const lang = langOf(deps, userId);
       const source = await ownerOf(link, deps);
       setSession(userId, { state: 'idle', mode: undefined, chooser: source === null ? undefined : { link: source, profile: source } });
       await ctx.reply(downloadDone(lang), { parse_mode: 'HTML', reply_markup: downloadResultKeyboard(lang, source !== null) });
@@ -1113,6 +1140,7 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
       if (page !== null) {
         engineAuthor = page.author;
         channel = page.channel;
+        if (await stopFilteredDownload(ctx, deps, userId, chat.id, page.text)) return;
         plan = await pagePostDelivery(deps, page, ref.canonicalUrl, dir, ref.platform, user.tz);
       } else {
         const resolved = await resolveWithRetry(deps.media, ref.canonicalUrl);
@@ -1153,6 +1181,7 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
         // extractor's name when the feed is what supplied the media.
         const account = missingMedia ? own?.account ?? null : null;
         const source = meta.name ?? account ?? engineAuthor ?? (owner !== null ? nameOf(owner) : text === null ? null : hostOf(ref.canonicalUrl));
+        if (await stopFilteredDownload(ctx, deps, userId, chat.id, text ?? '')) return;
         const files = await prepareMedia(deps.media, items, dir, {
           maxMb: deps.cfg.limits.maxDownloadMb,
           ladderUrl: ladderFor(ref.platform, ref.canonicalUrl),

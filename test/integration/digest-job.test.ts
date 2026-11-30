@@ -241,6 +241,29 @@ test('digest job: one rich message with the player, the numbered items and the a
   }
 });
 
+test('digest job: the subscription keyword filter applies before the cap and the summaries', async () => {
+  const api = await fakeBotApi();
+  const { dir, db, digest, sourceIds } = seed();
+  const now = Date.UTC(2026, 10, 16, 8, 0);
+  db.prepare("UPDATE subscriptions SET keywords = '-crypto' WHERE source_id = ?").run(sourceIds[0]);
+  insertPosts(db, sourceIds[0] as number, [{ guid: 'crypto', link: 'https://blog.test/crypto', title: 'Crypto story', summary: 'A token moved.', publishedAt: null, media: [] }], now - HOUR);
+  const { gemini, bodies } = fakeGemini();
+  const deps = workerDeps(db, api.apiRoot, gemini, api);
+
+  try {
+    await runDigest(deps, digest.id, now);
+
+    const html = String(api.last('sendRichMessage')?.body.rich_message?.html ?? '');
+    assert.match(html, /🗞 3 posts/, 'the excluded post does not spend a digest slot');
+    assert.doesNotMatch(html, /Crypto story/);
+    assert.equal(bodies.some((body) => typeof body.input === 'string' && body.input.includes('Crypto story')), false, 'the excluded post costs no Gemini call');
+  } finally {
+    db.close();
+    await api.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
 test('digest job: a second run inside the same day sends the empty-window message once', async () => {
   const api = await fakeBotApi();
   const { dir, db, digest } = seed();

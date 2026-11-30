@@ -73,3 +73,33 @@ Three facts decided the design:
   "ai" while another takes everything from the same source.
 - **Not covered:** the S4 preview lists the newest items unfiltered (the list does not exist yet at
   that point), and a post already delivered is never re-filtered.
+
+## Amendment · 2026-11-30: blocked words
+
+A list could only say what a user wants, never what to keep out — "ai" let every AI post through and
+nothing could drop the crypto noise inside them. The stored form gains no column: a leading `-` marks a
+blocked word (`ai, -crypto`), and `keywordRules()` splits one list into wanted and blocked words.
+
+- **Matching** stays substring, case-insensitive, and still reads the title, the body and the tags. A
+  block is checked first: any hit drops the post, even when a wanted word also matched.
+- **A list of only blocks** (`-football`) is a list: it means "everything except", is applied instead of
+  the user default, and passes a post that mentions none of the blocked words.
+- **A bare `-`** or a stray comma blocks nothing, so a typo can never mute a source.
+- **The prompts and the `/filter` lead state the dash rule**, and `formatKeywords` round-trips it, so the
+  screen shows the block the user typed.
+- Same stage, same `passesFilter` signature, same storage; a post blocked today stays skipped.
+
+## Amendment - 2026-11-30: both doors and the digest
+
+The block rule now reaches every place a post can be delivered:
+
+- **Download Mode** has no subscription, so it applies the user's default list to the post's own
+  words, never the rendered source/platform header. Social posts are checked before media work; a
+  blocked link is acknowledged as filtered and recorded as `skipped`, never reported as delivered.
+  An article is checked after extraction (the Instant View page is published as part of extraction),
+  before anything is sent.
+- **The daily digest** applies each selected subscription's effective list before the `maxPosts` cap,
+  before Gemini, and before overflow links. When one source is selected through two subscriptions, a
+  post passes when any of those lists passes it.
+- Matching stays literal substring over the title, body and tags. Commas separate rules; phrases,
+  `C++`, `#tag` and other punctuation are literal. A leading `-` is the only reserved prefix.
