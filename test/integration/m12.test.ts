@@ -82,7 +82,7 @@ test('M12 S16: the schedule screen sets a cadence and moves the slot at once', a
     const list = JSON.stringify(api.last('editMessageText')?.body ?? {});
     assert.match(list, /Check schedule/);
     assert.match(list, new RegExp(`src:sched:${source.id}`));
-    assert.match(list, /08:00 & 20:00/, 'the default cadence is shown');
+    assert.match(list, /08:00 &amp; 20:00/, 'the default cadence is shown');
 
     await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, `src:sched:${source.id}`));
     assert.equal(api.last('answerCallbackQuery')?.body.text, undefined, 'opening the picker answers silently');
@@ -124,9 +124,9 @@ test('M12 S16: the schedule screen sets a cadence and moves the slot at once', a
     const slotAll = (db.prepare('SELECT next_slot_at FROM subscriptions WHERE source_id = ?').get(source.id) as { next_slot_at: number }).next_slot_at;
     assert.ok(slotAll >= markAll + 6 * 3_600_000 - 5_000 && slotAll <= markAll + 6 * 3_600_000 + 5_000, 'the bulk cadence moves every slot to now + 6 h');
 
-    // The command menu entry answers with its own message.
+    // The command menu entry answers with its own rich message, exactly like the button.
     await bot.handleUpdate(commandUpdate(updateId++, USER_ID, 'schedule'));
-    assert.match(api.last('sendMessage')?.body.text ?? '', /Check schedule/);
+    assert.match(String(api.last('sendRichMessage')?.body.rich_message?.html ?? ''), /Check schedule/);
   } finally {
     db.close();
     await api.close();

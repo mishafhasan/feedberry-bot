@@ -1,14 +1,16 @@
 import { InlineKeyboard } from 'grammy';
 import type { SourceCard } from '../../db/repos/subscriptions.ts';
 import { t, type Lang } from '../i18n/index.ts';
-import { CHIPS, esc } from '../texts.ts';
+import { backKeyboard } from '../keyboards.ts';
+import { CHIPS, esc, platformIcon, rangeLabel, s7PagerRow, S7_DIVIDER } from '../texts.ts';
 import { PAGE_SIZE } from './my-sources.ts';
 
 /** S16 cadence choices in minutes; `null` (sent as 0) is the 08:00/20:00 default of §4.3. */
 export const SCHEDULE_OPTIONS: readonly number[] = [15, 30, 60, 180, 360, 720, 1440];
 
+/** Rich message body (Bot API 10.3) plus the only keyboard: Back. */
 export interface ScheduleView {
-  text: string;
+  html: string;
   keyboard: InlineKeyboard;
 }
 
@@ -20,59 +22,48 @@ export function cadenceLabel(minutes: number | null, lang: Lang = 'en'): string 
   return minutes === null ? t(lang, 'schedule.default') : t(lang, 'schedule.every', { value: cadenceValue(minutes, lang) });
 }
 
-/** The list: one button per source carrying its current cadence, then the pager. */
+/**
+ * The list: one card per source carrying its cadence, then the bulk row and the pager. It is a rich
+ * message for the same reason My Sources is one — a chip, a linked name and a rule per source read as
+ * the list they are, where a wall of keyboard rows only reads as a wall.
+ */
 export function scheduleListView(params: { cards: SourceCard[]; offset: number; total: number; page: number; lang?: Lang }): ScheduleView {
   const lang = params.lang ?? 'en';
   const pages = Math.max(1, Math.ceil(params.total / PAGE_SIZE));
+  const shown = params.total === 0 ? t(lang, 'schedule.empty') : rangeLabel(params.offset, params.cards.length, params.total, lang);
 
-  const lines = [t(lang, 'schedule.title')];
-  if (params.total === 0) lines.push('', t(lang, 'schedule.empty'));
-  else lines.push('', t(lang, 'schedule.hint'), '', t(lang, 's7.showing', { from: params.offset + 1, to: params.offset + params.cards.length, total: params.total }));
-
-  const keyboard = new InlineKeyboard();
+  const parts = [`<p><b>${esc(t(lang, 'schedule.title'))}</b><br/>${shown}${params.total === 0 ? '' : `<br/><i>${esc(t(lang, 'schedule.hint'))}</i>`}</p>`];
   for (const card of params.cards) {
-    keyboard.text(`${CHIPS[card.platform] ?? card.platform} · ${short(card.title ?? `#${card.source_id}`)} · ${cadenceLabel(card.interval_minutes, lang)}`, `src:sched:${card.source_id}`).row();
+    parts.push(
+      S7_DIVIDER,
+      `<p>${platformIcon(card.platform)} <b><a href="${esc(card.canonical_url)}">${esc(card.title ?? `#${card.source_id}`)}</a></b> | ${esc(CHIPS[card.platform] ?? card.platform)}<br/>${esc(t(lang, 'schedule.current', { cadence: cadenceLabel(card.interval_minutes, lang) }))}</p>`,
+      `<tg-button-row align="left"><tg-button type="callback_data" data="src:sched:${card.source_id}">🕒 ${esc(cadenceLabel(card.interval_minutes, lang))}</tg-button></tg-button-row>`,
+    );
   }
   // One bulk row, then the pager: every source at once is a single tap away.
-  if (params.total > 0) keyboard.row().text(t(lang, 'schedule.allSources'), 'sched:all');
-  if (pages > 1) {
-    if (params.page > 0) keyboard.text('‹', `sched:page:${params.page - 1}`);
-    if (params.page < pages - 1) keyboard.text('›', `sched:page:${params.page + 1}`);
-    keyboard.row();
+  if (params.total > 0) {
+    parts.push(S7_DIVIDER, `<tg-button-row align="left"><tg-button type="callback_data" data="sched:all">${esc(t(lang, 'schedule.allSources'))}</tg-button></tg-button-row>`);
   }
-  keyboard.text(t(lang, 'btn.home'), 'nav:home');
+  const pager = s7PagerRow(params.page, pages, 'sched:page:');
+  if (pager !== null) parts.push(pager);
 
-  return { text: lines.join('\n'), keyboard };
+  return { html: parts.join(''), keyboard: backKeyboard(lang) };
 }
 
 /** The picker: default first, then each interval; the active one is marked. `null` means all sources. */
 export function schedulePickerView(card: SourceCard | null, lang: Lang = 'en'): ScheduleView {
-  const text = card
-    ? [
-        t(lang, 'schedule.title'),
-        '',
-        `${CHIPS[card.platform] ?? card.platform} · ${esc(card.title ?? `#${card.source_id}`)}`,
-        t(lang, 'schedule.current', { cadence: cadenceLabel(card.interval_minutes, lang) }),
-        '',
-        t(lang, 'schedule.pickerHint'),
-        '',
-        t(lang, 'schedule.shared'),
-      ].join('\n')
-    : [t(lang, 'schedule.title'), '', t(lang, 'schedule.allTitle'), t(lang, 'schedule.allHint'), '', t(lang, 'schedule.shared')].join('\n');
+  const header = card
+    ? `<p><b>${esc(t(lang, 'schedule.title'))}</b><br/>${platformIcon(card.platform)} <b>${esc(card.title ?? `#${card.source_id}`)}</b><br/>${esc(t(lang, 'schedule.current', { cadence: cadenceLabel(card.interval_minutes, lang) }))}</p>`
+    : `<p><b>${esc(t(lang, 'schedule.allTitle'))}</b><br/>${esc(t(lang, 'schedule.allHint'))}</p>`;
 
-  const keyboard = new InlineKeyboard();
+  const parts = [header, S7_DIVIDER, `<p>${esc(t(lang, 'schedule.pickerHint'))}</p>`];
   const mark = (active: boolean): string => (active ? '✅ ' : '');
   const target = card === null ? 'sched:setall' : `sched:set:${card.source_id}`;
-  keyboard.text(`${mark(card?.interval_minutes === null)}${t(lang, 'schedule.defaultOption')}`, `${target}:0`).row();
+  parts.push(`<tg-button-row align="left"><tg-button type="callback_data" data="${target}:0">${mark(card?.interval_minutes === null)}${esc(t(lang, 'schedule.defaultOption'))}</tg-button></tg-button-row>`);
   for (const minutes of SCHEDULE_OPTIONS) {
-    keyboard.text(`${mark(card?.interval_minutes === minutes)}${t(lang, 'schedule.setEvery', { value: cadenceValue(minutes, lang) })}`, `${target}:${minutes}`).row();
+    parts.push(`<tg-button-row align="left"><tg-button type="callback_data" data="${target}:${minutes}">${mark(card?.interval_minutes === minutes)}${esc(t(lang, 'schedule.setEvery', { value: cadenceValue(minutes, lang) }))}</tg-button></tg-button-row>`);
   }
-  keyboard.text(t(lang, 'btn.back'), 'menu:schedule');
+  parts.push(S7_DIVIDER, `<p><i>${esc(t(lang, 'schedule.shared'))}</i></p>`);
 
-  return { text, keyboard };
-}
-
-/** Button labels are plain text with a length budget; the title gets the space that is left. */
-function short(title: string, max = 32): string {
-  return title.length <= max ? title : `${title.slice(0, max - 1)}…`;
+  return { html: parts.join(''), keyboard: new InlineKeyboard().text(t(lang, 'btn.back'), 'menu:schedule') };
 }
