@@ -129,6 +129,26 @@ test('Article formatting: a table becomes one paragraph per row with a bold head
   assert.match(json, /"tag":"b","children":\["Delivery options"\]/, 'the table caption is kept');
 });
 
+test('Article formatting: every table row keeps its empty columns, links and pictures', () => {
+  const nodes = telegraphNodes(
+    '<table><caption>Picks</caption><thead><tr><th>Name</th><th>Link</th><th>Picture</th><th>Note</th></tr></thead>' +
+      '<tbody><tr><td></td><td><a href="https://docs.test/x">Docs</a></td><td><img src="https://img.test/x.png" alt="chart"></td><td>last</td></tr>' +
+      '<tr><th>H</th><td></td><td></td><td>done</td></tr></tbody></table>',
+  );
+  const rows = nodes.filter((node) => node.tag === 'p' && text(node).includes(' | ')).map(text);
+
+  assert.deepEqual(rows, ['Name | Link | Picture | Note', ' | Docs |  | last', 'H |  |  | done'], 'every cell owns its column, even when empty');
+  const json = JSON.stringify(nodes);
+  assert.match(json, /"tag":"a","attrs":\{"href":"https:\/\/docs\.test\/x"\}/, 'a link inside a cell is kept');
+  assert.match(json, /"src":"https:\/\/img\.test\/x\.png"/, 'a picture inside a cell is published');
+  assert.doesNotMatch(json, /"tag":"b","children":\[\]/, 'an empty header cell is not wrapped in empty bold');
+
+  const rowIndex = nodes.findIndex((node) => node.tag === 'p' && text(node).startsWith(' | Docs'));
+  const pictureIndex = nodes.findIndex((node) => JSON.stringify(node).includes('img.test/x.png'));
+  assert.ok(rowIndex >= 0 && pictureIndex > rowIndex, 'the picture follows the row whose cell it belongs to');
+  walk(nodes, (node) => assert.ok(node.tag === undefined || TELEGRAPH_TAGS.has(node.tag), `<${node.tag}> is not a Telegra.ph node`));
+});
+
 test('Article formatting: images become figures, captions survive and an inline picture splits its paragraph', async () => {
   const { nodes } = await formatTestPage();
   const figures: Node[] = [];
