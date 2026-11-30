@@ -113,7 +113,7 @@ test('M10 menu: seven buttons, /supported_sites and /language answer, language i
     assert.match(String(api.last('sendMessage')?.body.text), /Adding a source/, '/addsource opens the same screen as the button');
 
     await bot.handleUpdate(commandUpdate(7, USER_ID, 'my_sources'));
-    assert.match(String(api.last('sendRichMessage')?.body.rich_message?.html), /Source list · Private messages/);
+    assert.match(String(api.last('sendRichMessage')?.body.rich_message?.html), /Source list/);
 
     // Switching to Russian stores the locale and repaints S1 in Russian.
     await bot.handleUpdate(callbackUpdate(8, USER_ID, 'lang:ru'));

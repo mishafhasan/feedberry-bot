@@ -88,12 +88,24 @@ export interface SourceCard {
   keywords: string | null;
 }
 
-/** S7 rows: the caller's subscriptions joined with their health fields (§6). */
-export function listSourceCards(db: Db, userId: number, platform: string | null, limit: number, offset: number): { rows: SourceCard[]; total: number } {
-  const filter = platform ? ' AND s.platform = ?' : '';
-  const args: Array<string | number> = platform ? [userId, platform] : [userId];
+/** S7's destination chips: private chats, both group kinds, and channels. */
+export type DestinationFilter = 'private' | 'groups' | 'channels';
 
-  const total = (db.prepare(`SELECT COUNT(*) AS n FROM subscriptions sub JOIN sources s ON s.id = sub.source_id WHERE sub.user_id = ?${filter}`).get(...args) as {
+/** S7 rows: the caller's subscriptions joined with their health fields (§6). */
+export function listSourceCards(db: Db, userId: number, platform: string | null, limit: number, offset: number, destination: DestinationFilter | null = null): { rows: SourceCard[]; total: number } {
+  const where = ['sub.user_id = ?'];
+  const args: Array<string | number> = [userId];
+  if (platform) {
+    where.push('s.platform = ?');
+    args.push(platform);
+  }
+  if (destination === 'private') where.push("c.type = 'private'");
+  if (destination === 'groups') where.push("c.type IN ('group', 'supergroup')");
+  if (destination === 'channels') where.push("c.type = 'channel'");
+  const filter = where.join(' AND ');
+  const from = 'FROM subscriptions sub JOIN sources s ON s.id = sub.source_id JOIN chats c ON c.id = sub.chat_id';
+
+  const total = (db.prepare(`SELECT COUNT(*) AS n ${from} WHERE ${filter}`).get(...args) as {
     n: number;
   }).n;
 
@@ -101,8 +113,8 @@ export function listSourceCards(db: Db, userId: number, platform: string | null,
     .prepare(
       `SELECT sub.id AS subscription_id, s.id AS source_id, s.platform, s.canonical_url, s.title, s.avatar_url, s.enabled,
               s.last_check_at, s.last_ok_at, s.last_error_code, s.consecutive_failures, s.interval_minutes, sub.content_types, sub.keywords
-       FROM subscriptions sub JOIN sources s ON s.id = sub.source_id
-       WHERE sub.user_id = ?${filter}
+       ${from}
+       WHERE ${filter}
        ORDER BY sub.id DESC LIMIT ? OFFSET ?`,
     )
     .all(...args, limit, offset) as unknown as SourceCard[];

@@ -4,7 +4,7 @@ import { tx, type Db } from '../db/index.ts';
 import { destinations, ensurePrivateChat, ownChat, personalChat, upsertChat } from '../db/repos/chats.ts';
 import { countDownloadsSince } from '../db/repos/deliveries.ts';
 import { deleteSourceIfOrphan, findSourceByUrl, getSource, setSourceEnabled, setSourceInterval } from '../db/repos/sources.ts';
-import { deleteSubscription, countSubscriptionsForUser, getSourceCard, listSourceCards, ownsSource, platformsForUser, slotIdsForUser, sourceIdsForUser, subscribedByUser, setNextSlot, subscriptionCard, subscriptionSlots, setSubscriptionContentTypes } from '../db/repos/subscriptions.ts';
+import { deleteSubscription, countSubscriptionsForUser, getSourceCard, listSourceCards, ownsSource, platformsForUser, slotIdsForUser, sourceIdsForUser, subscribedByUser, setNextSlot, subscriptionCard, subscriptionSlots, setSubscriptionContentTypes, type DestinationFilter } from '../db/repos/subscriptions.ts';
 import { advanceDigest, digestSourceCards, digestSourceCount, digestSourceIndex, digestTimezone, enabledDigestSlots, ensureDigest, ownDigest, setDigestEnabled, setDigestHour, setDigestLang, toggleDigestSource } from '../db/repos/digests.ts';
 import { ensureUser, setLocale, setUserTimezone } from '../db/repos/users.ts';
 import { log } from '../obs/log.ts';
@@ -75,6 +75,7 @@ export const cb = {
   saveSilent: 'add:save_silent',
   page: 'src:page:',
   filter: 'src:filter:',
+  destination: 'src:dest:',
   on: 'src:on:',
   off: 'src:off:',
   check: 'src:check:',
@@ -214,8 +215,9 @@ export async function handleCallback(ctx: Context, deps: BotDeps): Promise<void>
   if (data.startsWith(cb.djSetHour)) return setDigestHourOf(ctx, deps, userId, data, lang);
   if (data.startsWith(cb.djOn)) return switchDigest(ctx, deps, userId, idOf(data, cb.djOn), lang);
 
-  if (data.startsWith(cb.page)) return renderS7(ctx, deps, userId, idOf(data, cb.page), getSession(userId).s7?.platform ?? null, getSession(userId).s7?.headerId ?? null);
+  if (data.startsWith(cb.page)) return renderS7(ctx, deps, userId, idOf(data, cb.page), getSession(userId).s7?.platform ?? null, getSession(userId).s7?.destination ?? null, getSession(userId).s7?.headerId ?? null);
   if (data.startsWith(cb.filter)) return changeFilter(ctx, deps, userId, data.slice(cb.filter.length));
+  if (data.startsWith(cb.destination)) return changeDestination(ctx, deps, userId, data.slice(cb.destination.length));
   if (data.startsWith(cb.on) || data.startsWith(cb.off)) return toggle(ctx, deps, userId, data);
   if (data.startsWith(cb.del)) return askDelete(ctx, deps, userId, idOf(data, cb.del));
   if (data.startsWith(cb.delOk)) return confirmDelete(ctx, deps, userId, idOf(data, cb.delOk));
@@ -296,7 +298,7 @@ export async function handleReplyMenu(ctx: Context, deps: BotDeps, userId: numbe
       return true;
     }
     case 'sources':
-      await renderS7(ctx, deps, userId, 0, null, null);
+      await renderS7(ctx, deps, userId, 0, null, null, null);
       return true;
     case 'filter':
       await openFilterFor(ctx, deps, userId);
@@ -592,7 +594,7 @@ async function saveTypes(ctx: Context, deps: BotDeps, userId: number, lang: Lang
     log('info', saved ? 'content_types_set' : 'content_types_denied', { subscription: picker.subscriptionId, kinds: picker.selected.join(',') });
     const state = getSession(userId).s7;
     setSession(userId, { state: 'idle', typePicker: undefined });
-    return renderS7(ctx, deps, userId, state?.page ?? 0, state?.platform ?? null, state?.headerId ?? null);
+    return renderS7(ctx, deps, userId, state?.page ?? 0, state?.platform ?? null, state?.destination ?? null, state?.headerId ?? null);
   }
   // A picker reached without a link cannot add anything; the Add Source screen is the answer.
   if (picker.link === undefined) return restarted(ctx, deps, userId);
@@ -606,7 +608,7 @@ async function backFromTypes(ctx: Context, deps: BotDeps, userId: number, lang: 
   if (picker?.subscriptionId !== undefined) {
     await ctx.deleteMessage().catch(() => {});
     const state = getSession(userId).s7;
-    return renderS7(ctx, deps, userId, state?.page ?? 0, state?.platform ?? null, state?.headerId ?? null);
+    return renderS7(ctx, deps, userId, state?.page ?? 0, state?.platform ?? null, state?.destination ?? null, state?.headerId ?? null);
   }
   setSession(userId, { state: 'awaiting_source_link' });
   await paint(ctx, addSourceView(deps.cfg.telegramBeta, lang));
@@ -621,7 +623,7 @@ export async function startDownload(ctx: Context, deps: BotDeps, userId: number)
 
 /** `/my_sources` opens the same S7 the button does, without a message to reuse. */
 export async function openSourcesFor(ctx: Context, deps: BotDeps, userId: number): Promise<void> {
-  await renderS7(ctx, deps, userId, 0, null, null);
+  await renderS7(ctx, deps, userId, 0, null, null, null);
 }
 
 /** `lang:<code>`: the choice is stored on the user row and S1 is repainted in that language. */
@@ -799,25 +801,31 @@ async function save(ctx: Context, deps: BotDeps, userId: number, deliverLatest: 
 /** S7 (§7.2 menu:sources): one message holds the list, its actions and the pager. */
 async function openSources(ctx: Context, deps: BotDeps, userId: number): Promise<void> {
   const headerId = ctx.callbackQuery?.message?.message_id ?? null;
-  await renderS7(ctx, deps, userId, 0, null, headerId);
+  await renderS7(ctx, deps, userId, 0, null, null, headerId);
 }
 
 async function changeFilter(ctx: Context, deps: BotDeps, userId: number, platform: string): Promise<void> {
   const active = platform === 'all' ? null : platform;
-  await renderS7(ctx, deps, userId, 0, active, getSession(userId).s7?.headerId ?? null);
+  await renderS7(ctx, deps, userId, 0, active, getSession(userId).s7?.destination ?? null, getSession(userId).s7?.headerId ?? null);
+}
+
+async function changeDestination(ctx: Context, deps: BotDeps, userId: number, value: string): Promise<void> {
+  const destination: DestinationFilter | null = value === 'private' || value === 'groups' || value === 'channels' ? value : null;
+  if (value !== 'all' && destination === null) return;
+  await renderS7(ctx, deps, userId, 0, getSession(userId).s7?.platform ?? null, destination, getSession(userId).s7?.headerId ?? null);
 }
 
 /** Every action re-renders this one message, so the list never drifts from the database. */
-async function renderS7(ctx: Context, deps: BotDeps, userId: number, page: number, platform: string | null, headerId: number | null): Promise<void> {
+async function renderS7(ctx: Context, deps: BotDeps, userId: number, page: number, platform: string | null, destination: DestinationFilter | null, headerId: number | null): Promise<void> {
   const user = ensureUser(deps.db, userId);
   const chatId = ctx.chat?.id;
   if (chatId === undefined) return;
 
   let pageIndex = Math.max(0, page);
-  let { rows, total } = listSourceCards(deps.db, user.id, platform, PAGE_SIZE, pageIndex * PAGE_SIZE);
+  let { rows, total } = listSourceCards(deps.db, user.id, platform, PAGE_SIZE, pageIndex * PAGE_SIZE, destination);
   if (rows.length === 0 && pageIndex > 0) {
     pageIndex = Math.max(0, Math.ceil(total / PAGE_SIZE) - 1);
-    ({ rows, total } = listSourceCards(deps.db, user.id, platform, PAGE_SIZE, pageIndex * PAGE_SIZE));
+    ({ rows, total } = listSourceCards(deps.db, user.id, platform, PAGE_SIZE, pageIndex * PAGE_SIZE, destination));
   }
 
   const view = mySourcesView({
@@ -826,6 +834,7 @@ async function renderS7(ctx: Context, deps: BotDeps, userId: number, page: numbe
     total,
     platforms: platformsForUser(deps.db, user.id),
     active: platform,
+    destination,
     page: pageIndex,
     lang: langOf(deps, userId),
   });
@@ -846,7 +855,7 @@ async function renderS7(ctx: Context, deps: BotDeps, userId: number, page: numbe
     }
   }
 
-  const state: S7State = { headerId: resolvedHeaderId, page: pageIndex, platform };
+  const state: S7State = { headerId: resolvedHeaderId, page: pageIndex, platform, destination };
   setSession(userId, { s7: state, state: 'idle' });
 }
 
@@ -859,7 +868,7 @@ async function toggle(ctx: Context, deps: BotDeps, userId: number, data: string)
 
   setSourceEnabled(deps.db, sourceId, enabled);
   const state = getSession(userId).s7;
-  await renderS7(ctx, deps, userId, state?.page ?? 0, state?.platform ?? null, state?.headerId ?? null);
+  await renderS7(ctx, deps, userId, state?.page ?? 0, state?.platform ?? null, state?.destination ?? null, state?.headerId ?? null);
 }
 
 /** S9 (§4.6): a priority-100 job that never moves next_slot_at, capped at 30 per hour. */
@@ -979,7 +988,7 @@ async function confirmDelete(ctx: Context, deps: BotDeps, userId: number, source
     });
     log('info', 'source_deleted', { source: sourceId });
   }
-  await renderS7(ctx, deps, userId, state.s7?.page ?? 0, state.s7?.platform ?? null, state.s7?.headerId ?? null);
+  await renderS7(ctx, deps, userId, state.s7?.page ?? 0, state.s7?.platform ?? null, state.s7?.destination ?? null, state.s7?.headerId ?? null);
 }
 
 async function goBack(ctx: Context, deps: BotDeps, userId: number): Promise<void> {
