@@ -309,6 +309,47 @@ test('M8: an aborted Instagram extraction retries once with a fresh budget', asy
   }
 });
 
+test('M8: a transient extraction failure is retried, so the clip still ships', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'feedberry-extract-transient-'));
+  const db = openDb(join(dir, 'bot.db'));
+  const cfg = parseConfig({ BOT_TOKEN: TOKEN, ADMIN_CHAT_ID: '1', RSSHUB_BASE });
+  const user = ensureUser(db, USER_ID);
+  const chat = ensurePrivateChat(db, user.id, USER_ID);
+  const link = 'https://www.instagram.com/p/DgV1nYFMYBd/';
+  const source = upsertSource(db, { platform: 'instagram', canonicalUrl: link, externalId: 'DgV1nYFMYBd', feedUrl: null, strategy: 'native_rss', title: 'evolving.ai', avatarUrl: null });
+  insertSubscription(db, { userId: user.id, sourceId: source.id, chatId: chat.id, deliver: true, nextSlotAt: null });
+  const post = insertPosts(db, source.id, [{ guid: 'reel', link, title: 'A reel', publishedAt: Date.now(), summary: null, media: [] }])[0];
+  assert.ok(post);
+  markPendingDelivery(db, post.id, chat.id);
+
+  let resolves = 0;
+  const media: MediaEngine = {
+    async resolve() {
+      resolves++;
+      // The first answer is the transient one: a CDN hiccup, never an abort.
+      if (resolves === 1) throw new Coded(E.NO_MEDIA, 'fetch.empty');
+      return { items: [{ kind: 'video', url: 'https://cdn.example.test/reel.mp4', picker: false }], title: 'A reel', artist: 'evolving.ai' };
+    },
+    async download(_item, into) {
+      mkdirSync(into, { recursive: true });
+      const path = join(into, 'reel.mp4');
+      writeFileSync(path, Buffer.alloc(1024, 1));
+      return path;
+    },
+  };
+  let uploaded = 0;
+  const sender = { async send(plan: MessagePlan) { uploaded = plan.kind === 'rich' ? plan.media.length : 0; return [1]; } } as unknown as TelegramSender;
+  try {
+    const result = await deliverPending({ db, http, cfg, media, thumbnail: async () => null, sender }, source.id, Date.now());
+    assert.equal(resolves, 2, 'the transient failure is asked again');
+    assert.equal(result.delivered, 1);
+    assert.equal(uploaded, 1, 'the clip the second attempt found is uploaded');
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
 test('M8: a partial album upload records contextual media degradation', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const dir = mkdtempSync(join(tmpdir(), 'feedberry-partial-media-'));

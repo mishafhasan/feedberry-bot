@@ -1,5 +1,5 @@
 import { rm, stat } from 'node:fs/promises';
-import type { MediaEngine, MediaItem } from '../media/media-engine.ts';
+import type { MediaEngine, MediaItem, ResolvedMedia } from '../media/media-engine.ts';
 import { probeDimensions, telegramPhotoFits } from '../media/video-probe.ts';
 import { log } from '../obs/log.ts';
 import { Coded, E, isCoded } from '../platform/errors.ts';
@@ -61,6 +61,27 @@ export function mediaSignal(ms = 120_000): AbortSignal {
  */
 export const EXTRACT_BUDGET_MS = 30_000;
 export const DOWNLOAD_BUDGET_MS = 300_000;
+
+/**
+ * Extraction is the one stage a transient failure used to hide: a thrown resolve ended media
+ * resolution and the post shipped without the clip its feed promised (ADR-030). One retry, fresh
+ * budget. Both doors call this, so neither keeps its own loop. Null means the extractor answered
+ * nothing twice; the caller degrades exactly as before.
+ */
+export async function resolveWithRetry(engine: MediaEngine, url: string): Promise<ResolvedMedia | null> {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const signal = mediaSignal(EXTRACT_BUDGET_MS);
+    try {
+      const resolved = await engine.resolve(url, signal);
+      // A budget that expired mid-read answers with what it had; a fresh one may see the rest.
+      if (resolved.items.length > 0 || !signal.aborted || attempt === 2) return resolved;
+      log('warn', 'media_resolve_retry', { attempt, reason: 'extraction budget expired' });
+    } catch (err) {
+      log('warn', 'media_resolve_failed', { attempt, code: isCoded(err) ? err.code : 'unknown', cause: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return null;
+}
 
 type OperationOptions = PrepareOptions & { signal: AbortSignal };
 

@@ -30,7 +30,7 @@ import { classifyMedia, MEDIA_FROM_FEED } from './classify-media.ts';
 import { effectiveKeywords, passesFilter } from './keyword-filter.ts';
 import { planArticle } from './article-plan.ts';
 import { unseenItems, uniqueItems } from './dedupe.ts';
-import { EXTRACT_BUDGET_MS, ladderFor, mediaSignal, prepareMedia, withPosters, type MediaFailure } from './prepare-media.ts';
+import { ladderFor, prepareMedia, resolveWithRetry, withPosters, type MediaFailure } from './prepare-media.ts';
 import { renderPost, type RenderExtras } from './render-post.ts';
 import { pageOfPost, withReadMore } from './read-more.ts';
 import { LONG_VIDEO_SEC, MAX_UPLOAD_BYTES } from '../render/video.ts';
@@ -259,22 +259,12 @@ async function planForDelivery(deps: RunDeps, post: NonNullable<ReturnType<typeo
   // page's own images, which the feed never carried and the paste door never asks for.
   const youtubePost = youtubeKindOf(post.url) === 'post';
   if (post.url && !youtubePost) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const signal = mediaSignal(EXTRACT_BUDGET_MS);
-      try {
-        const resolved = await deps.media.resolve(post.url, signal);
-        items = resolved.items;
-        // The feed often ships an empty title; the engine fetched one anyway, so keep it.
-        engineTitle = resolved.title?.trim() || null;
-        engineTranslated = resolved.translated === true;
-        if (items.length > 0 || !signal.aborted || attempt === 1) break;
-        log('warn', 'media_resolve_retry', { post: post.id, reason: 'extraction budget expired' });
-      } catch (err) {
-        log('warn', 'media_resolve_failed', { post: post.id, code: isCoded(err) ? err.code : 'unknown', cause: err instanceof Error ? err.message : String(err) });
-        if (!signal.aborted || attempt === 1) break;
-        log('warn', 'media_resolve_retry', { post: post.id, reason: 'extraction budget expired' });
-      }
-    }
+    // A transient extraction failure must not ship a media post without its media: one retry first.
+    const resolved = await resolveWithRetry(deps.media, post.url);
+    items = resolved?.items ?? [];
+    // The feed often ships an empty title; the engine fetched one anyway, so keep it.
+    engineTitle = resolved?.title?.trim() || null;
+    engineTranslated = resolved?.translated === true;
   }
   // A community post has no extractor, and a listed platform's wall can hand the extractor a single
   // `og:image` where the feed carries the album: the feed wins only when it has more (ADR-032).
