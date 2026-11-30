@@ -1,6 +1,6 @@
 # ADR-031: A walled extractor is not a failed download, and every source is named
 
-**Status:** Accepted · 2026-11-21 · amends ADR-018 §2, ADR-021 and ADR-030 · its Facebook rows are
+**Status:** Accepted · 2026-11-21 · **Amended:** 2026-11-30 · amends ADR-018 §2, ADR-021 and ADR-030 · its Facebook rows are
 amended by ADR-032
 
 ## Context
@@ -57,11 +57,11 @@ each, and every one of them was a place where two doors or two names disagreed.
   and account title. When RSSHub is the failed layer, the page card still embeds the caption; the
   paste door unwraps its counts/account envelope, keeping the original paragraph breaks, so both
   doors render the same content for the same post (ADR-028's parity, extended to a *failed* resolve).
-- **A one-segment listing word is a source.** `isListingUrl` adds `popular`, `trending`, `latest`,
-  `top`, `hot`, `breaking`, `most-read`, `most-popular`, `top-stories` to ADR-018's marker-and-id
-  rule. `isSectionUrl` is unchanged on purpose: a navigation word tells the *classifier* it is a
-  listing, but it does not promise a category feed, so `fetchPageSource` still falls back to the
-  site. `/technology` and every article slug stay ambiguous, decided by their feed.
+- **A one-segment listing or common category word is a source.** `isListingUrl` adds `popular`,
+  `trending`, `latest`, `top`, `hot`, `breaking`, `most-read`, `most-popular`, `top-stories` and
+  `technology` to ADR-018's marker-and-id rule. `isSectionUrl` is unchanged on purpose: a listing word
+  tells the *classifier* it is a listing, but it does not promise a category feed, so `fetchPageSource`
+  still falls back to the site. Other one-segment article slugs stay ambiguous, decided by their feed.
 - **A site that publishes no feed says so, once.** When a page's resolve ends `E_NO_FEED`, the bot
   answers `notice.noFeed` with the one button that can still work (`dl:post`) instead of a Retry that
   must fail again. An article link's Download is untouched: it never needed a feed.
@@ -92,7 +92,8 @@ each, and every one of them was a place where two doors or two names disagreed.
 - A site with only a sitemap index is now followable as one source of its article list, which may be
   older than a feed's window: the sitemap window (50 dated, 1000 undated pages) is the source.
 - `/popular` on a site with no feed answers the new notice instead of a post chooser; on a site with
-  one, it opens the category preview directly.
+  one, it opens the category preview directly. `/technology` follows the same subscribe flow, and a
+  published category feed is preferred over the site-wide feed.
 - A feed whose `<title>` is its own domain now shows a derived name. A site whose feed title is a
   real name is untouched.
 
