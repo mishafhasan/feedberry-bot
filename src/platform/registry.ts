@@ -321,7 +321,7 @@ const countOf = (text: string, char: string): number => text.split(char).length 
 
 const withScheme = (link: string): string => (/^www\./i.test(link) ? `https://${link}` : link);
 
-/** A website page the URL alone calls a category listing: `/category/science`, `/top-stories/155`, `/popular`. */
+/** A website page the URL alone calls a category listing: `/category/science`, `/top-stories/155`, `/technology`. */
 export function isSectionSource(ref: SourceRef): boolean {
   if (ref.platform !== 'rss') return false;
   const section = sectionOf(ref.canonicalUrl);
@@ -329,9 +329,9 @@ export function isSectionSource(ref: SourceRef): boolean {
 }
 
 /**
- * The URL alone calls this a listing: a marker, a section id, or a one-segment navigation word.
+ * The URL alone calls this a listing: a marker, a section id, or a one-segment navigation or category word.
  * ADR-018 leaves a one-segment page to its feed, because `/science` and `/my-article` look alike; a
- * listed word is navigation, never an article slug.
+ * listed navigation or category word is never an article slug.
  */
 export function isListingUrl(section: string): boolean {
   if (isSectionUrl(section)) return true;
@@ -339,8 +339,8 @@ export function isListingUrl(section: string): boolean {
   return seg.length === 1 && LISTING_WORDS.has((seg[0] ?? '').toLowerCase());
 }
 
-/** Single path segments that name one of a site's listings (`tamilwin.com/popular`). */
-const LISTING_WORDS = new Set(['popular', 'trending', 'latest', 'top', 'hot', 'breaking', 'most-read', 'most-popular', 'top-stories']);
+/** Single path segments that name one of a site's listings or common categories (`tamilwin.com/popular`). */
+const LISTING_WORDS = new Set(['popular', 'trending', 'latest', 'top', 'hot', 'breaking', 'most-read', 'most-popular', 'top-stories', 'technology']);
 
 /**
  * The page path a category subscription would follow, with any trailing page number cut off, or null

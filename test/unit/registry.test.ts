@@ -243,11 +243,12 @@ test('M19 sections: a category URL is a source, an article stays a post', () => 
   assert.deepEqual(classifyLink('https://www.wired.com/category/science/', opts), source);
   assert.deepEqual(classifyLink('https://techcrunch.com/category/artificial-intelligence/', opts), source);
   assert.deepEqual(classifyLink('https://www.dailymirror.lk/top-stories/155', opts), source, 'a section id names a listing');
+  assert.deepEqual(classifyLink('https://www.bbc.com/tamil/topics/c7zp5zgxggdt', opts), source, 'a topic id names a listing');
 
   assert.deepEqual(classifyLink('https://www.wired.com/story/a-quiet-return/', opts), { kind: 'post', profileUrl: 'https://wired.com' });
   assert.deepEqual(classifyLink('https://techcrunch.com/2026/11/06/a-post/', opts), { kind: 'post', profileUrl: 'https://techcrunch.com' });
   assert.deepEqual(classifyLink('https://blog.test/news/2026/11/06/a-post', opts), { kind: 'post', profileUrl: 'https://blog.test' }, 'a dated article is not a section id');
-  assert.deepEqual(classifyLink('https://www.bbc.com/technology', opts), { kind: 'post', profileUrl: 'https://bbc.com' }, 'one segment is ambiguous: only its feed can tell');
+  assert.deepEqual(classifyLink('https://www.bbc.com/technology', opts), source, 'technology is a common category word');
 });
 
 test('M19 sections: the section cut keeps the listing and drops the page number', () => {
@@ -277,13 +278,15 @@ test('M19 sections: only a marker or a section id is a listing on the URL alone'
   assert.equal(isSectionSource(detectSource('https://www.instagram.com/cristiano', opts)), false);
 });
 
-test('M31 sections: a navigation word is a listing on the URL alone', () => {
+test('M31 sections: a navigation or category word is a listing on the URL alone', () => {
   assert.equal(isSectionSource(detectSource('https://tamilwin.com/popular', opts)), true, 'a one-segment listing is not an article');
   assert.deepEqual(classifyLink('https://tamilwin.com/popular', opts), { kind: 'source' }, 'so no flow calls it a post link');
   assert.equal(isSectionUrl('/popular'), false, 'a listing word is not a promised category: the site feed may still answer');
 
+  assert.equal(isListingUrl('/technology'), true, 'a common category word is a listing, not an article slug');
+  assert.deepEqual(classifyLink('https://www.maalaimalar.com/technology', opts), { kind: 'source' }, 'the category opens the subscribe flow');
+
   // An article slug that merely shares the shape is untouched.
-  assert.equal(isListingUrl('/technology'), false);
   assert.deepEqual(classifyLink('https://tamilwin.com/article/a-quiet-return-1795091344', opts), { kind: 'post', profileUrl: 'https://tamilwin.com' });
 });
 
