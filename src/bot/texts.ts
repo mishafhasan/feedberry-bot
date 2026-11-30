@@ -10,7 +10,8 @@ import { formatKeywords, parseKeywords } from '../pipeline/keyword-filter.ts';
 import { platformLabel, postTime, sourceName } from '../render/caption.ts';
 import { esc } from '../render/message-plan.ts';
 import { platformIcon } from '../platform/icons.ts';
-import { t, type Lang } from './i18n/index.ts';
+import { t, type Lang, type TextKey } from './i18n/index.ts';
+import type { DestinationFilter } from '../db/repos/subscriptions.ts';
 
 export { esc, platformIcon, postTime };
 
@@ -249,9 +250,17 @@ export const CHIPS: Record<string, string> = {
 
 const CHIPS_PER_ROW = 4;
 
-export function s7HeaderHtml(shown: string, lang: Lang = 'en'): string {
-  return `<p><b>${t(lang, 's7.title')}</b><br/>${shown}</p>`;
+export function s7HeaderHtml(shown: string, lang: Lang = 'en', destination: DestinationFilter | null = null): string {
+  const scope = destination === null ? '' : ` · ${t(lang, DESTINATION_LABEL[destination])}`;
+  return `<p><b>${t(lang, 's7.title')}${esc(scope)}</b><br/>${shown}</p>`;
 }
+
+/** The destination labels are shared by the header and its filter chips. */
+const DESTINATION_LABEL: Record<DestinationFilter, TextKey> = {
+  private: 's7.dest.private',
+  groups: 's7.dest.groups',
+  channels: 's7.dest.channels',
+};
 
 /** One S7 card: its pills follow it as a rich button row, so the id line stays under the title. */
 export function s7CardHtml(
@@ -305,6 +314,19 @@ export function s7FilterRows(platforms: string[], active: string | null, lang: L
     rows.push(`<tg-button-row align="left">${buttons}</tg-button-row>`);
   }
   return rows;
+}
+
+/** The destination chips: the same shape as platforms, but a different dimension. */
+export function s7DestinationRow(active: DestinationFilter | null, lang: Lang = 'en'): string {
+  const chips = ([
+    ['all', null, 'btn.all'],
+    ['private', 'private', 's7.dest.private'],
+    ['groups', 'groups', 's7.dest.groups'],
+    ['channels', 'channels', 's7.dest.channels'],
+  ] as const).map(([value, filter, key]) =>
+    `<tg-button type="callback_data"${filter === active ? ' style="primary"' : ''} data="src:dest:${value}">${esc(t(lang, key))}</tg-button>`,
+  );
+  return `<tg-button-row align="left">${chips.join('')}</tg-button-row>`;
 }
 
 /** ‹ › only when there is another page. `data` is the callback prefix, so any list can page itself. */

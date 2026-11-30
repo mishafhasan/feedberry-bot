@@ -1,4 +1,5 @@
 import type { ContentKind } from '../platform/content-types.ts';
+import type { DestinationFilter } from '../db/repos/subscriptions.ts';
 import type { FeedItem } from '../platform/feed/native.ts';
 import type { Platform, Strategy } from '../platform/registry.ts';
 
@@ -51,6 +52,7 @@ export interface S7State {
   headerId: number | null;
   page: number;
   platform: string | null;
+  destination: DestinationFilter | null;
 }
 
 /** S16 keeps only the page, so Back from a picker returns to the list the user was reading. */

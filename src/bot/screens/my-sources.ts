@@ -1,7 +1,7 @@
 import type { InlineKeyboard } from 'grammy';
-import type { SourceCard } from '../../db/repos/subscriptions.ts';
+import type { DestinationFilter, SourceCard } from '../../db/repos/subscriptions.ts';
 import { backKeyboard } from '../keyboards.ts';
-import { rangeLabel, s7ActionRow, s7CardHtml, s7FilterRows, s7HeaderHtml, s7PagerRow, S7_DIVIDER } from '../texts.ts';
+import { rangeLabel, s7ActionRow, s7CardHtml, s7DestinationRow, s7FilterRows, s7HeaderHtml, s7PagerRow, S7_DIVIDER } from '../texts.ts';
 import type { Lang } from '../i18n/index.ts';
 
 /** S7 is one message: every card, its actions and the pager share a single message. */
@@ -19,6 +19,7 @@ export function mySourcesView(params: {
   total: number;
   platforms: string[];
   active: string | null;
+  destination?: DestinationFilter | null;
   page: number;
   lang?: Lang;
   now?: number;
@@ -26,9 +27,10 @@ export function mySourcesView(params: {
   const lang = params.lang ?? 'en';
   const now = params.now ?? Date.now();
   const pages = Math.max(1, Math.ceil(params.total / PAGE_SIZE));
+  const destination = params.destination ?? null;
 
   // The reference rules off the header, then puts each card's pills directly under that card.
-  const parts = [s7HeaderHtml(rangeLabel(params.offset, params.cards.length, params.total, lang), lang)];
+  const parts = [s7HeaderHtml(rangeLabel(params.offset, params.cards.length, params.total, lang), lang, destination)];
   if (params.cards.length > 0) parts.push(S7_DIVIDER);
   for (const card of params.cards) {
     parts.push(
@@ -50,6 +52,7 @@ export function mySourcesView(params: {
     );
   }
   parts.push(...s7FilterRows(params.platforms, params.active, lang));
+  parts.push(s7DestinationRow(destination, lang));
   const pager = s7PagerRow(params.page, pages);
   if (pager !== null) parts.push(pager);
 

@@ -75,7 +75,7 @@ test('M3: add, E_DUPLICATE, E_SOURCE_LIMIT, toggle, cascade delete', async () =>
     await bot.handleUpdate(callbackUpdate(updateId++, USER_ID, 'menu:sources'));
     const list = api.last('editMessageText');
     const html = String(list?.body.rich_message?.html ?? '');
-    assert.match(html, /<b>Source list · Private messages<\/b><br\/>Showing 1–2 of 2/);
+    assert.match(html, /<b>Source list<\/b><br\/>Showing 1–2 of 2/);
     assert.match(html, /id: #\d+, source checked: never/, 'every source is listed in the same message');
     assert.match(html, /<a href="https:\/\/instagram\.com\/cristiano">Cristiano Ronaldo<\/a><\/b> \| Instagram/, 'the card title links to the source and names its platform');
     assert.match(
