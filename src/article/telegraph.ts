@@ -369,25 +369,30 @@ function tableOf(table: Element): unknown[] {
   const out: unknown[] = [];
   const caption = Array.from(table.children).find((child) => child.tagName.toLowerCase() === 'caption');
   if (caption !== undefined) {
-    const text = trimmed(inlineOf(caption));
+    const media: unknown[] = [];
+    const text = trimmed(inlineNodes(caption.childNodes, media));
     if (text.length > 0) out.push({ tag: 'p', children: [{ tag: 'b', children: text }] });
+    out.push(...media);
   }
   // A cell may hold a table of its own; those rows were already flattened into its text.
   const rows = Array.from(table.querySelectorAll('tr')).filter((row) => row.closest('table') === table);
   for (const row of rows) {
     const children: unknown[] = [];
     const media: unknown[] = [];
+    let cells = 0;
     for (const cell of Array.from(row.children)) {
       const tag = cell.tagName.toLowerCase();
       if (tag !== 'th' && tag !== 'td') continue;
+      // The separator belongs to the cell position, not to the content: an empty cell still owns
+      // its column, including the first and last one.
+      if (cells++ > 0) children.push(' | ');
       const cellMedia: unknown[] = [];
       const content = trimmed(inlineNodes(cell.childNodes, cellMedia));
-      // A cell that holds only a picture still owns its column.
-      if (content.length === 0 && cellMedia.length === 0) continue;
-      if (children.length > 0) children.push(' | ');
-      children.push(...(tag === 'th' ? [{ tag: 'b', children: content }] : content));
+      if (tag === 'th' && content.length > 0) children.push({ tag: 'b', children: content });
+      else children.push(...content);
       media.push(...cellMedia);
     }
+    if (cells > 0 && children.length === 0) children.push('\u00a0');
     if (children.length > 0) out.push({ tag: 'p', children });
     out.push(...media);
   }

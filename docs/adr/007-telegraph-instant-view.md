@@ -49,6 +49,12 @@ No headless browser in the MVP path (`NO_PUPPET` equivalent).
 - Images inside articles are hotlinked into Telegraph. formatbot1 already handled the common
   image-URL pathologies; those rules live in `fixImageUrls()` (`src/article/readability.ts`) rather than
   being re-derived.
+- Telegraph's content JSON has no table node (`NodeElement` allows `p`, `figure`, `pre`, and inline
+  tags only) `[TG-TELEGRAPH]`, even though Instant View templates can describe tables `[TG-IVDOCS]`.
+  A table is therefore one paragraph per row, cells separated by ` | ` in source order; header cells
+  are bold, empty cells keep their column, links stay inline, and cell pictures follow the row as
+  figures. `colspan`, `rowspan` and borders cannot be represented and are dropped with the sanitizer's
+  table attributes.
 - Articles behind a login wall produce thin content → R13, and the source is flagged `E_TELEGRAPH` in health.
 
 ## Evidence
