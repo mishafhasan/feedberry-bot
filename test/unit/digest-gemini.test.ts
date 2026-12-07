@@ -1,6 +1,8 @@
 /**
  * ADR-029's model ladder: free-tier quotas and capacity are per model, so a 429/5xx (or an unusable
  * answer) moves to the next model for summaries, the script and the voice. An abort never does.
+ * ADR-038: quota is per project, so a rung is a model on one key — the same model is retried on the
+ * next key before the ladder moves to another model.
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -8,7 +10,7 @@ import type { DigestConfig } from '../../src/config.ts';
 import { geminiClient, type Ledger } from '../../src/digest/gemini.ts';
 
 const cfg = (over: Partial<DigestConfig> = {}): DigestConfig => ({
-  apiKey: 'test-key',
+  apiKeys: ['test-key'],
   textModel: 'text-primary',
   ttsModel: 'tts-primary',
   textFallbacks: ['text-fallback'],
@@ -22,14 +24,16 @@ const fail = (status: number): Response => new Response(JSON.stringify({ error: 
 const textReply = (text: string): unknown => ({ steps: [{ type: 'model_output', content: [{ type: 'text', text }] }] });
 const audioReply = (bytes: number): unknown => ({ steps: [{ type: 'model_output', content: [{ type: 'audio', data: Buffer.alloc(bytes).toString('base64') }] }] });
 
-function recorder(handler: (model: string, call: number, init: RequestInit | undefined) => Response): { doFetch: typeof fetch; models: string[] } {
+function recorder(handler: (model: string, call: number, init: RequestInit | undefined) => Response): { doFetch: typeof fetch; models: string[]; keys: string[] } {
   const models: string[] = [];
+  const keys: string[] = [];
   const doFetch: typeof fetch = async (_url, init) => {
     const body = JSON.parse(String(init?.body)) as { model: string };
     models.push(body.model);
+    keys.push((init?.headers as Record<string, string> | undefined)?.['x-goog-api-key'] ?? '');
     return handler(body.model, models.length, init ?? undefined);
   };
-  return { doFetch, models };
+  return { doFetch, models, keys };
 }
 
 test('json: a 429 moves the summary to the next model in the ladder', async () => {
@@ -80,7 +84,7 @@ test('a ledger that reports a spent rung skips it without a request', async () =
 test('a per-day 429 blocks the rung until the day turns', async () => {
   const { doFetch } = recorder(() => new Response(JSON.stringify({ error: { message: 'quota exceeded, 20 requests per day' } }), { status: 429 }));
   const blocked: number[] = [];
-  const ledger: Ledger = { spent: () => false, spend: () => undefined, block: (_model, until) => blocked.push(until) };
+  const ledger: Ledger = { spent: () => false, spend: () => undefined, block: (_model, _key, until) => blocked.push(until) };
   await assert.rejects(geminiClient(cfg(), doFetch, undefined, ledger).json({}, 'prompt', new AbortController().signal), /gemini 429/);
   assert.equal(blocked.length, 2, 'every rung that answered 429 is blocked, not only the first');
   assert.equal(new Date(blocked[0] ?? 0).getUTCHours(), 0, 'a per-day 429 ends at the UTC midnight');
@@ -89,7 +93,7 @@ test('a per-day 429 blocks the rung until the day turns', async () => {
 test('a per-minute 429 blocks for about a minute, not for the day', async () => {
   const { doFetch } = recorder(() => new Response(JSON.stringify({ error: { message: 'rate limit exceeded' } }), { status: 429 }));
   const blocked: number[] = [];
-  const ledger: Ledger = { spent: () => false, spend: () => undefined, block: (_model, until) => blocked.push(until) };
+  const ledger: Ledger = { spent: () => false, spend: () => undefined, block: (_model, _key, until) => blocked.push(until) };
   const before = Date.now();
   await assert.rejects(geminiClient(cfg(), doFetch, undefined, ledger).text('prompt', new AbortController().signal), /gemini 429/);
   const until = blocked[0] ?? 0;
@@ -181,4 +185,49 @@ test('a fallback that repeats the primary is not called twice', async () => {
   const { doFetch, models } = recorder((model) => (model === 'text-primary' ? fail(503) : ok(textReply('ok'))));
   await geminiClient(cfg({ textFallbacks: ['text-primary', 'text-fallback'] }), doFetch).text('prompt', new AbortController().signal);
   assert.deepEqual(models, ['text-primary', 'text-fallback']);
+});
+
+test('a 429 on one key retries the same model on the next key before the fallback model', async () => {
+  const { doFetch, models, keys } = recorder((_model, call) => (call === 1 ? fail(429) : ok(textReply(JSON.stringify({ ok: true })))));
+  assert.deepEqual(await geminiClient(cfg({ apiKeys: ['key-a', 'key-b'] }), doFetch).json({}, 'prompt', new AbortController().signal), { ok: true });
+  assert.deepEqual(models, ['text-primary', 'text-primary'], 'the same model again, never the fallback yet');
+  assert.deepEqual(keys, ['key-a', 'key-b'], 'paid for by the second project');
+});
+
+test('every key of every model is tried before the ladder gives up', async () => {
+  const { doFetch, models, keys } = recorder(() => fail(429));
+  await assert.rejects(geminiClient(cfg({ apiKeys: ['key-a', 'key-b'] }), doFetch).text('prompt', new AbortController().signal), /gemini 429/);
+  assert.deepEqual(
+    models.map((model, index) => `${model}@${keys[index]}`),
+    ['text-primary@key-a', 'text-primary@key-b', 'text-fallback@key-a', 'text-fallback@key-b'],
+    'model order first, then key: four attempts, no combination skipped',
+  );
+});
+
+test('a rung spent on one key does not hide the same model on the next key', async () => {
+  const { doFetch, models, keys } = recorder(() => ok(textReply('the script')));
+  const ledger: Ledger = { spent: (_model, keyIndex) => keyIndex === 0, spend: () => undefined, block: () => undefined };
+  assert.equal(await geminiClient(cfg({ apiKeys: ['key-a', 'key-b'] }), doFetch, undefined, ledger).text('prompt', new AbortController().signal), 'the script');
+  assert.deepEqual(models, ['text-primary'], 'the model is fine, only its first project is spent');
+  assert.deepEqual(keys, ['key-b']);
+});
+
+test('a hung model is not waited on once per key', async () => {
+  // A hang is the model's, not the project's: the second key would only spend another 120 s on it.
+  const { doFetch, models, keys } = recorder((model, _call, init) =>
+    model === 'text-primary'
+      ? (new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))) as unknown as Response)
+      : ok(textReply('the script')),
+  );
+  assert.equal(await geminiClient(cfg({ apiKeys: ['key-a', 'key-b'] }), doFetch, 10).text('prompt', new AbortController().signal), 'the script');
+  assert.deepEqual(models, ['text-primary', 'text-fallback'], 'the hang cost one timeout, not one per key');
+  assert.deepEqual(keys, ['key-a', 'key-a'], 'and the next model starts on the first key');
+});
+
+test('the voice walks the same rungs: key first, then model', async () => {
+  const { doFetch, models, keys } = recorder((_model, call) => (call === 1 ? fail(503) : ok(audioReply(64))));
+  const pcm = await geminiClient(cfg({ apiKeys: ['key-a', 'key-b'] }), doFetch).speak('script', new AbortController().signal);
+  assert.equal(pcm.length, 64);
+  assert.deepEqual(models, ['tts-primary', 'tts-primary']);
+  assert.deepEqual(keys, ['key-a', 'key-b']);
 });

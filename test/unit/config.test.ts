@@ -58,6 +58,13 @@ test('parseConfig gives each digest role a model ladder in free-tier order', () 
   assert.deepEqual(custom.digest?.ttsFallbacks, ['c'], 'the env list replaces the default tail');
 });
 
+test('parseConfig takes one digest key or a list, the singular one primary and never twice', () => {
+  assert.deepEqual(parseConfig({ ...base, GEMINI_API_KEY: 'k' }).digest?.apiKeys, ['k'], 'one key is one rung');
+  assert.deepEqual(parseConfig({ ...base, GEMINI_API_KEYS: ' a , b , a ' }).digest?.apiKeys, ['a', 'b'], 'the list alone is enough, trimmed and deduped');
+  assert.deepEqual(parseConfig({ ...base, GEMINI_API_KEY: 'k', GEMINI_API_KEYS: 'k2,k' }).digest?.apiKeys, ['k', 'k2'], 'the singular key stays first');
+  assert.equal(parseConfig(base).digest, undefined, 'no key, no feature');
+});
+
 test('the free-tier table covers every default rung and defaults an unknown id to the tightest caps', () => {
   const cfg = parseConfig({ ...base, GEMINI_API_KEY: 'k' });
   for (const model of [cfg.digest?.textModel, ...(cfg.digest?.textFallbacks ?? []), cfg.digest?.ttsModel, ...(cfg.digest?.ttsFallbacks ?? [])]) {
