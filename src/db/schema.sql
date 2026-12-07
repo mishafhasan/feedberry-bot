@@ -154,8 +154,9 @@ CREATE TABLE IF NOT EXISTS post_summaries (
 
 CREATE INDEX IF NOT EXISTS digests_due ON digests (enabled, next_run_at);
 
--- ADR-033: the Gemini free tier's per-model caps, remembered across restarts. One row per model;
--- `day` and `minute` are the buckets the counts belong to, so a new bucket starts at 1.
+-- ADR-033: the Gemini free tier's per-model caps, remembered across restarts. One row per rung
+-- (ADR-038): the model id for the first key, `model#<index>` after it. `day` and `minute` are the
+-- buckets the counts belong to, so a new bucket starts at 1.
 CREATE TABLE IF NOT EXISTS gemini_quota (
   model         TEXT PRIMARY KEY,
   day           TEXT NOT NULL,
