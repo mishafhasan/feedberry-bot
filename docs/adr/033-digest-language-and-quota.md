@@ -1,6 +1,6 @@
 # ADR-033: Strict digest language, the measured rich-message cap, and a free-tier quota ledger
 
-**Status:** Accepted · 2026-11-22 · amends ADR-029, schema v8
+**Status:** Accepted · 2026-11-22 · amends ADR-029, schema v8 · the rung gains its key in ADR-038
 
 ## Context
 
@@ -47,7 +47,8 @@ Four reports came from the live bot, and each one traced to a different layer:
   is therefore not reliable, and the digest now spends 1-2 calls instead of 3-4. The retry only
   applies to a payload the voice could not swallow (a `400 … too long`) or a transport failure —
   never to a 429, whose ladder has already been walked.
-- **The quota ledger is a table.** `gemini_quota` (one row per model) holds a UTC day bucket, a
+- **The quota ledger is a table.** `gemini_quota` (one row per model — *ADR-038: one row per rung; key 0
+  keeps the plain model id, later keys add `#<index>`*) holds a UTC day bucket, a
   minute bucket and a `blocked_until`. `attempt` in `gemini.ts` skips a spent rung **before** any
   request, counts the request before sending it (three summaries run at once, so the last slot must
   go to exactly one), and on a 429 blocks that rung until the provider's own deadline: end of the
