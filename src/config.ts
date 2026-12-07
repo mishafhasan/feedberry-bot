@@ -68,9 +68,13 @@ export function capsFor(model: string): ModelCaps {
   return Object.hasOwn(FREE_TIER, model) ? (FREE_TIER[model] as ModelCaps) : UNKNOWN_CAPS;
 }
 
-/** One key for both halves of the digest: the text models and the speech model (ADR-029). */
+/** One key list for both halves of the digest: the text models and the speech model (ADR-029). */
 export interface DigestConfig {
-  apiKey: string;
+  /**
+   * Tried in order at every rung: quota is per project on the free tier, so a second key is a second
+   * daily budget for the same model (ADR-038).
+   */
+  apiKeys: string[];
   textModel: string;
   ttsModel: string;
   /** Tried after the primary when a model answers 429/5xx; the primary always goes first. */
@@ -91,6 +95,7 @@ export function parseConfig(env: NodeJS.ProcessEnv): Config {
   const twitterAuthToken = (env.TWITTER_AUTH_TOKEN ?? '').trim() || undefined;
   const instagramCookie = (env.INSTAGRAM_COOKIE ?? '').trim() || undefined;
   const geminiApiKey = (env.GEMINI_API_KEY ?? '').trim();
+  const geminiApiKeys = keyList(geminiApiKey, env.GEMINI_API_KEYS);
 
   const rsshubBase = (env.RSSHUB_BASE ?? '').trim().replace(/\/+$/, '');
   if (!rsshubBase) throw new Error('RSSHUB_BASE is missing. Set it to your self-hosted RSSHub, e.g. http://rsshub:1200.');
@@ -123,10 +128,10 @@ export function parseConfig(env: NodeJS.ProcessEnv): Config {
     // Model ids rotate, so both are config; the key's presence is the feature switch (ADR-029).
     // Quotas are per model on the free tier, so each role carries a ladder of fallbacks; the order is
     // the free-tier table's, latest to oldest (ADR-033).
-    digest: geminiApiKey === ''
+    digest: geminiApiKeys.length === 0
       ? undefined
       : {
-          apiKey: geminiApiKey,
+          apiKeys: geminiApiKeys,
           textModel: (env.GEMINI_TEXT_MODEL ?? '').trim() || 'gemini-4-hydrogen',
           ttsModel: (env.GEMINI_TTS_MODEL ?? '').trim() || 'gemini-3.8-flash-tts',
           textFallbacks: modelList(env.GEMINI_TEXT_FALLBACKS, ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite', 'gemini-2.5-flash']),
@@ -140,6 +145,15 @@ export function parseConfig(env: NodeJS.ProcessEnv): Config {
 function modelList(raw: string | undefined, fallback: string[]): string[] {
   const models = (raw ?? '').split(',').map((model) => model.trim()).filter((model) => model !== '');
   return models.length > 0 ? models : fallback;
+}
+
+/**
+ * The digest's keys: `GEMINI_API_KEY` first, then `GEMINI_API_KEYS`, deduped. The singular one stays
+ * primary so an install that only ever set it keeps the exact rung order it had.
+ */
+function keyList(primary: string, raw: string | undefined): string[] {
+  const keys = [primary, ...(raw ?? '').split(',').map((key) => key.trim())].filter((key) => key !== '');
+  return [...new Set(keys)];
 }
 
 /** Positive integer from env, or `fallback` when unset; throws on garbage rather than guessing. */

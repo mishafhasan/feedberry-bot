@@ -93,7 +93,7 @@ const MIGRATION_V7 = `
 
 /**
  * v7 → v8: the Gemini quota ledger (ADR-033). Additive only: a v7 file gains one empty table, and no
- * existing row changes.
+ * existing row changes. Its key is a model id, or `model#<index>` for a later key (ADR-038).
  */
 const MIGRATION_V8 = `
   CREATE TABLE IF NOT EXISTS gemini_quota (
