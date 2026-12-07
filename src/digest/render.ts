@@ -23,13 +23,14 @@ export const MAX_PART_CHARS = 30_000;
  */
 export const MAX_PART_HTML = 30_000;
 /**
- * The probe accepted a 24 000-character Tamil payload and reported it as 64 000 UTF-8 bytes,
- * and nothing above that was tried. A character budget cannot enforce it — 24 533 Tamil characters
- * fit the text budget at 77 186 bytes — so every part is bounded in bytes as well, at the figure the
- * API was seen to accept (ADR-034). English never reaches it: its markup is ASCII, so the character
- * budgets bind first.
+ * The API's own figure: "up to 32768 UTF-8 characters in the rich message text" (Bot API, Rich Message
+ * Limits). Past it Telegram does not refuse the part, it drops the surplus mid-word and answers 200,
+ * so a part over this ceiling arrives short with nothing in the log to say so (ADR-037). Measured on
+ * the real API: 63 492 bytes of Tamil went in and 35 004 came back, and a delivered digest part stopped
+ * inside story 13 of the 19 it was planned to carry. English never reaches it: its markup is ASCII, so
+ * the character budgets bind first.
  */
-export const MAX_PART_BYTES = 64_000;
+export const MAX_PART_BYTES = 32_000;
 export const MAX_PART_BLOCKS = 480;
 /** Worst-case header and footer: reserved so a part can never be composed past the hard limits. */
 const HEADER_CHARS = 400;
@@ -42,7 +43,8 @@ const EXTRA_PIECE_CHARS = 8_000;
 /**
  * A URL past this is not one a reader can open, and a single unbounded href can push a piece past a
  * part budget on its own — the one piece `pack` cannot split. It is dropped, never truncated, so the
- * story still ships and its part is never refused (ADR-035).
+ * story still ships and its part is never refused (ADR-035). The figure bounds the *escaped* href,
+ * because that is what the payload carries.
  */
 const MAX_LINK_URL = 2_000;
 
@@ -199,7 +201,9 @@ export function overBudget(html: string): boolean {
 
 /** The href a piece may carry, or null when the address is too long to be a link anyone can open. */
 function linkTo(url: string | null): string | null {
-  return url !== null && url.length <= MAX_LINK_URL ? url : null;
+  // Measured on the escaped form: `&` costs five characters in the payload, so a raw 2 000-character
+  // href can weigh 10 000 bytes and blow a whole part on its own (ADR-037).
+  return url !== null && esc(url).length <= MAX_LINK_URL ? url : null;
 }
 
 /** Greedy split in digest order: a part closes before an item would break a budget. */

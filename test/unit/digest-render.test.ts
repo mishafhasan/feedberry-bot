@@ -202,9 +202,9 @@ test('digest: a 400-story "Also today" list is split and no story is lost', () =
   }
 });
 
-test('digest: Tamil parts are bounded in bytes, not split at the 32 KiB mark', () => {
-  // The measured payload ceiling is 64 000 bytes, so a part may carry more than 32 768 of them; a
-  // budget at that old figure would only have doubled the message count.
+test('digest: Tamil parts stay under the 32 768-byte text cap, which Telegram truncates at', () => {
+  // Telegram accepts a larger part and silently drops the tail past 32 768 UTF-8 bytes of text, so a
+  // fifth of a maximal Tamil digest used to arrive as a message cut mid-sentence (ADR-037).
   const items = Array.from({ length: 20 }, (_, index) =>
     item({
       postId: index + 1,
@@ -221,10 +221,26 @@ test('digest: Tamil parts are bounded in bytes, not split at the 32 KiB mark', (
     const part = plan.kind === 'rich' ? plan.html : '';
     assert.ok(visibleChars(part) <= MAX_PART_CHARS, 'the character budget holds');
     assert.ok(part.length <= MAX_PART_HTML, 'and the source-length budget');
-    assert.ok(Buffer.byteLength(part, 'utf8') <= MAX_PART_BYTES, 'and the measured payload ceiling');
+    // The API figure itself, not the budget that is being pinned: a reverted constant still has to fail here.
+    assert.ok(Buffer.byteLength(part, 'utf8') < 32_768, 'no part reaches the point where Telegram drops its tail');
   }
+  assert.ok(MAX_PART_BYTES < 32_768, 'and the budget that produces them sits under that point');
   const bytes = plans.map((plan) => Buffer.byteLength(plan.kind === 'rich' ? plan.html : '', 'utf8'));
-  assert.ok(Math.max(...bytes) > 32_768, 'a part still exceeds 32 KiB of UTF-8, which the API accepts');
+  assert.ok(Math.max(...bytes) > 24_000, 'a Tamil part still carries tens of kilobytes of UTF-8');
+});
+
+test('digest: the worst single story the clamps allow still fits one part', () => {
+  // `pack` can only close a part between pieces, so one item over a budget fails the whole digest.
+  // `&` is what used to do it: it costs five characters in the payload, so 1 989 raw characters of
+  // href weigh 9 850 bytes each, and a story carries two of them.
+  const huge = `https://blog.test/?${'&'.repeat(1_970)}`;
+  const amp = (n: number): string => '&'.repeat(n);
+  const plans = renderDigest(
+    input({ lang: 'ta', items: [item({ headline: amp(120), originalTitle: amp(400), description: amp(600), points: Array.from({ length: 6 }, () => amp(240)), link: huge, url: huge, sourceTitle: amp(200) })] }),
+  );
+
+  assert.equal(plans.length, 1);
+  for (const plan of plans) assert.equal(overBudget(plan.kind === 'rich' ? plan.html : ''), false, 'one story never makes a part the guard must refuse');
 });
 
 test('digest: a Tamil digest that fits the text budget but not the payload ceiling is split', () => {
