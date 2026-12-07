@@ -1,6 +1,6 @@
 # ADR-034: The digest window follows publication time, and every part is bounded in bytes
 
-**Status:** Accepted · 2026-11-24 · amends ADR-029 and ADR-033
+**Status:** Accepted · 2026-11-24 · amends ADR-029 and ADR-033 · byte ceiling amended by ADR-037
 
 ## Context
 
@@ -47,6 +47,8 @@ Both traced to a single wrong unit each:
   the unit `render-post.ts` already uses, and bounds the visible count for free — and
   `MAX_PART_BYTES = 64 000` on the UTF-8 payload, next to the existing 480 blocks and 49 media. The
   header and footer are reserved in each unit because they are our own, mostly ASCII, labels.
+  *(ADR-037: 64 000 was past the API's 32 768-byte text cap, which Telegram answers with a truncated
+  message rather than a refusal; the ceiling is 32 000.)*
 - **A feed's own name is clamped too.** The header prints `sources.title` once per story and nothing
   bounded it, so a paragraph-sized feed title could spend a whole part's budget before a summary was
   rendered — the one piece `pack` cannot split, because it only ever closes a part *between* pieces.

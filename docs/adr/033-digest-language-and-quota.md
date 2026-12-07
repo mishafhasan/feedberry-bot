@@ -29,7 +29,7 @@ Four reports came from the live bot, and each one traced to a different layer:
   |---|---|
   | 30 000 ASCII characters | accepted |
   | 33 000 ASCII characters | `400 RICH_MESSAGE_TEXT_TOO_LONG` |
-  | 24 000 Tamil characters / **64 000 UTF-8 bytes** | **accepted** |
+  | 24 000 Tamil characters / **64 000 UTF-8 bytes** | **accepted**, with the tail past ~35 000 bytes silently dropped (ADR-037) |
   | 501 list items | `400 RICH_MESSAGE_BLOCKS_TOO_MANY` |
   | a real rendered part: 48 photos + the player, 24 224 Tamil characters | accepted |
   | a real rendered part: 33 media, 24 224 characters | accepted |

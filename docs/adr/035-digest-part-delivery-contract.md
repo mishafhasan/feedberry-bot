@@ -45,7 +45,8 @@ refusal of part 1 therefore left the reader with part 1's stories missing and no
   — a loud failure beats a digest the reader can never complete.
 - **The budgets stay at their measured values** (`MAX_PART_CHARS` / `MAX_PART_HTML` 30 000,
   `MAX_PART_BYTES` 64 000, ADR-033/034). Nothing observed contradicts them, and lowering a measured
-  acceptance without evidence would only add messages.
+  acceptance without evidence would only add messages. *(ADR-037: `MAX_PART_BYTES` was the exception —
+  the API truncates past 32 768 bytes instead of refusing, so it is now 32 000.)*
 - **The one unbounded input is bounded.** A feed URL longer than 2 000 characters is dropped, never
   truncated: an href is the only field that reaches a piece without a clamp, and one oversized piece
   is the one thing `pack` cannot split. The story still ships, its label unlinked.
