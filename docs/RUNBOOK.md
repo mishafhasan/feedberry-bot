@@ -12,6 +12,7 @@ cp .env.example .env
 #   ADMIN_CHAT_ID=...      your numeric Telegram id
 #   RSSHUB_BASE=http://rsshub:1200
 #   GEMINI_API_KEY=...     optional: turns the daily digest on (ADR-029)
+#   GEMINI_API_KEYS=...    optional: more free-tier projects for the same digest (ADR-038)
 docker compose up -d
 docker compose logs -f bot     # wait for {"code":"polling_started"}
 ```
@@ -159,8 +160,8 @@ sources in the last 24 h. It is extra: per-post delivery is unchanged. Full beha
 | `digest_page` | a Telegraph page was published for a story that had none; it is stored on the post |
 | `digest_item_fallback` | one summary failed twice; the feed's own words shipped |
 | `digest_audio_failed` | the script or voice failed; the digest shipped without a player (`code`, `chars`, `calls`) |
-| `gemini_model_fallback` | a model was over quota or erroring; the next model in the ladder answered |
-| `gemini_rung_spent` | a rung's day or minute was already spent; it was skipped without a request (ADR-033) |
+| `gemini_model_fallback` | a rung was over quota or erroring; the next rung answered — the same model on the next key (`key` → `toKey`) before the next model (`to`), except after a timeout, which skips to the next model (ADR-038) |
+| `gemini_rung_spent` | a rung's day or minute (`model`, `key`) was already spent; it was skipped without a request (ADR-033/ADR-038) |
 | `digest_language_mixed` | a summary came back in the wrong script twice; it shipped as written |
 | `digest_script_language_mixed` | the spoken script did the same; the voice read it as written |
 | `digest_audio_split` | a TTS piece was refused and retried at half its size |

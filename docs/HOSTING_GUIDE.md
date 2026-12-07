@@ -226,11 +226,13 @@ so the token in `data/` is the one to keep with the database in a backup.
 
 ### Optional: the daily AI digest (ADR-029)
 
-Leave `GEMINI_API_KEY` empty and the feature is off — no menu button, no digest job. Set it to turn it
-on; one key serves summaries, the script and the voice.
+Leave both `GEMINI_API_KEY` and `GEMINI_API_KEYS` empty and the feature is off — no menu button, no digest job. Set it to turn it
+on; each key is a free-tier project serving summaries, the script and the voice.
 
 ```text
 GEMINI_API_KEY=<from https://aistudio.google.com/apikey>
+# optional: more free-tier projects, retried on the same model before the next model (ADR-038)
+GEMINI_API_KEYS=<key2>,<key3>
 ```
 
 Defaults are in `.env.example`; all are optional:
@@ -240,6 +242,7 @@ Defaults are in `.env.example`; all are optional:
 | `DIGEST_MAX_POSTS` | `20` | Full summaries per day; posts past it become “Also today” links. |
 | `GEMINI_TEXT_MODEL` | `gemini-4-hydrogen` | Summaries and the script. |
 | `GEMINI_TTS_MODEL` | `gemini-3.8-flash-tts` | The audio overview (fixed voice, `Kore`). |
+| `GEMINI_API_KEYS` | unset | Extra project keys, comma-separated: each model is retried on the next key before the ladder moves on (ADR-038). |
 | `GEMINI_TEXT_FALLBACKS` | `gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3-flash-preview,gemini-2.5-flash-lite,gemini-2.5-flash` | Tried in order on `429`/`4xx`/`5xx` or a per-call timeout. |
 | `GEMINI_TTS_FALLBACKS` | `gemini-3.8-flash-lite-tts,gemini-3.1-flash-tts-preview,gemini-2.5-flash-preview-tts` | Same ladder for the voice. |
 
@@ -429,7 +432,7 @@ up new code. Your `data/` folder is untouched by any of this.
     If a login is genuinely required, use a dedicated secondary session in `FACEBOOK_COOKIE=` and
     recreate RSSHub only. Compose keeps the cookie away from the bot. Never use a primary personal
     account, and stop if Meta asks for a challenge.
-14. **There is no `🫐 Daily AI Summary` button.** — `GEMINI_API_KEY` is empty in `.env`. Set it, then
+14. **There is no `🫐 Daily AI Summary` button.** — `GEMINI_API_KEY` and `GEMINI_API_KEYS` are both empty in `.env`. Set one, then
     rebuild the container so it reads the new environment: `docker compose up -d --force-recreate bot`
     (no image rebuild needed; a plain `up -d` does not notice an `env_file` edit).
 15. **The digest did not arrive at its hour.** — Check the settings screen shows `Status: On` with at

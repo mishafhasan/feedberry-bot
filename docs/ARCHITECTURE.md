@@ -396,9 +396,9 @@ delivery. Once a day at the owner's hour (`digestSlot`, the same wall-clock arit
    points and the Telegraph link, footer in the last part. Split under 49 media / 30 000 chars /
    480 blocks; posts past `DIGEST_MAX_POSTS` become numbered headline links under "Also today",
    linked to a Telegraph page of their own (no model call) or the post URL when that page fails.
-6. No `GEMINI_API_KEY` → `cfg.digest` is undefined → the button is hidden and the tick passes
-   `digests: false`, so no job exists. The whole run has an 8-minute budget, under the queue's
-   10-minute stale lock.
+6. No `GEMINI_API_KEY` and no `GEMINI_API_KEYS` → `cfg.digest` is undefined → the button is hidden
+   and the tick passes `digests: false`, so no job exists. The whole run has an 8-minute budget, under
+   the queue's 10-minute stale lock.
 
 ---
 
@@ -471,7 +471,8 @@ N per source for the operator.
 | `MAX_DOWNLOAD_MB` | 100 | internal |
 | `BACKFILL_COUNT` | 5 | "showing latest posts" (S4) |
 | `MAX_SOURCE_AGE_DAYS` | 30 | cleanup of `posts` |
-| `GEMINI_API_KEY` | unset | the whole digest feature (ADR-029); unset hides it |
+| `GEMINI_API_KEY` | unset | the daily digest: summaries, script and voice (ADR-029); with `GEMINI_API_KEYS` empty, unset hides the feature |
+| `GEMINI_API_KEYS` | unset | more project keys, comma-separated: each rung is retried on the next key before the next model (ADR-038) |
 | `GEMINI_TEXT_MODEL` | `gemini-4-hydrogen` | summaries and the script |
 | `GEMINI_TTS_MODEL` | `gemini-3.8-flash-tts` | the audio overview |
 | `GEMINI_TEXT_FALLBACKS` | `gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-3-flash-preview,gemini-2.5-flash-lite,gemini-2.5-flash` | tried in order after the primary, skipping any rung the quota ledger marks spent (ADR-033) |
