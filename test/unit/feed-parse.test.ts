@@ -152,6 +152,16 @@ test('M20 parser: RSS 1.0 has no pubDate, so dc:date is the date', () => {
   assert.equal(feed.items[1]?.title, 'Second & last', 'entities decoded');
 });
 
+test('M20 parser: a zone-less pubDate is UTC, and a date in the future is no date at all', () => {
+  // Dailymirror stamps Sri Lanka local time with no zone: read as the machine's zone it drifts by the
+  // host's offset, and read as UTC it can run past "now" — either way the digest window loses it.
+  const feed = (pubDate: string): string => `<?xml version="1.0"?><rss version="2.0"><channel><title>T</title><link>https://z.test</link><description>d</description><item><title>A</title><link>https://z.test/a</link><guid>a</guid><pubDate>${pubDate}</pubDate></item></channel></rss>`;
+
+  assert.equal(parseFeed(feed('2026-11-08 06:29:22'), 'https://z.test/').items[0]?.publishedAt, Date.parse('2026-11-08T06:29:22Z'), 'no zone means UTC, whatever the host zone is');
+  assert.equal(parseFeed(feed('Sun, 08 Nov 2026 06:29:22 +0530'), 'https://z.test/').items[0]?.publishedAt, Date.parse('2026-11-08T00:59:22Z'), 'an explicit offset is trusted');
+  assert.equal(parseFeed(feed('Fri, 01 Jan 2100 00:00:00 GMT'), 'https://z.test/').items[0]?.publishedAt, null, 'a future date is no publication date');
+});
+
 test('M20 parser: an Atom entry keeps its own page when rel=self comes first', () => {
   const feed = parseFeed(file('atom-multi-link.xml'), 'https://atom.example.test/feed.atom');
 
