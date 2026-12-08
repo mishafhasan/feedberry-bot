@@ -1,7 +1,7 @@
 import { JSDOM } from 'jsdom';
 import { Coded, E, isCoded } from '../errors.ts';
 import { HTML_LIMIT, type Http } from '../http.ts';
-import { decodeEntities, discoverAlternates, fetchAndParse, handleFeedStatus, parseFeed, type FeedItem, type ParsedFeed } from './native.ts';
+import { decodeEntities, dateOf, discoverAlternates, fetchAndParse, handleFeedStatus, parseFeed, type FeedItem, type ParsedFeed } from './native.ts';
 import { isListingUrl, type SourceRef } from '../registry.ts';
 
 /** Feed paths the common CMS families answer on; `/feed/` and `/rss` cover most of them. */
@@ -284,7 +284,7 @@ function jsonLdFeed(html: string, pageUrl: string): ParsedFeed | null {
         }
         if (seen.has(link)) continue;
         seen.add(link);
-        const publishedAt = Date.parse(stringValue(item.datePublished ?? item.dateModified));
+        const publishedAt = dateOf(stringValue(item.datePublished ?? item.dateModified));
         items.push({
           guid: link,
           link,

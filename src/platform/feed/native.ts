@@ -547,10 +547,19 @@ function linkOf(block: string, baseUrl: string): string {
   }
 }
 
-function dateOf(raw: string | null): number | null {
+/**
+ * A feed date. A timestamp with no zone is read as UTC — the machine's zone must never decide what
+ * "21:47" means, or the same feed dates differently in a container and on a laptop — and a date in the
+ * future is not a publication date: a feed whose clock runs ahead would put every story past the
+ * digest window's upper bound and the reader would get "no new posts" (ADR-034, ADR-039).
+ */
+export function dateOf(raw: string | null): number | null {
   if (!raw) return null;
-  const parsed = Date.parse(text(raw));
-  return Number.isNaN(parsed) ? null : parsed;
+  const value = text(raw);
+  const zoneless = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(value);
+  const parsed = Date.parse(zoneless ? `${value.replace(' ', 'T')}Z` : value);
+  if (Number.isNaN(parsed) || parsed > Date.now()) return null;
+  return parsed;
 }
 
 function firstTag(block: string, name: string): string | null {
