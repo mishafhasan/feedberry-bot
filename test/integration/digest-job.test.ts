@@ -13,11 +13,11 @@ import { createBot } from '../../src/bot/index.ts';
 import { parseConfig, type Config } from '../../src/config.ts';
 import { openDb, type Db } from '../../src/db/index.ts';
 import { ensurePrivateChat } from '../../src/db/repos/chats.ts';
-import { advanceDigest, ensureDigest, getDigest, pinDigestWindow, setDigestEnabled, toggleDigestSource, type DigestRow } from '../../src/db/repos/digests.ts';
+import { advanceDigest, ensureDigest, getDigest, pinDigestWindow, setDigestEnabled, setDigestHour, toggleDigestSource, type DigestRow } from '../../src/db/repos/digests.ts';
 import { insertPosts, postByGuid, setPostTelegraphUrl } from '../../src/db/repos/posts.ts';
 import { upsertSource } from '../../src/db/repos/sources.ts';
 import { insertSubscription } from '../../src/db/repos/subscriptions.ts';
-import { ensureUser } from '../../src/db/repos/users.ts';
+import { ensureUser, setUserTimezone } from '../../src/db/repos/users.ts';
 import { geminiClient, type Gemini } from '../../src/digest/gemini.ts';
 import { runDigest } from '../../src/digest/run.ts';
 import { MAX_PART_BYTES, MAX_PART_HTML } from '../../src/digest/render.ts';
@@ -27,6 +27,7 @@ import type { MediaEngine } from '../../src/media/media-engine.ts';
 import type { Http } from '../../src/platform/http.ts';
 import type { AudioEncoder } from '../../src/digest/audio.ts';
 import { tick } from '../../src/scheduler/tick.ts';
+import { digestSlot } from '../../src/scheduler/slots.ts';
 import { TelegramSender } from '../../src/telegram/api.ts';
 import { fakeBotApi } from '../fake-api.ts';
 import { allowUser } from '../seed.ts';
@@ -164,6 +165,31 @@ test('digest scheduler: a new job clears the previous failed run pin', () => {
     assert.equal(getDigest(db, digest.id)?.window_end, null, 'the new day does not reuse a fresh-looking old pin');
     const job = db.prepare("SELECT state FROM jobs WHERE kind = 'digest'").get() as { state: string };
     assert.equal(job.state, 'queued');
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('digest scheduler: a Colombo owner is dispatched at 07:00 local, not a millisecond early', () => {
+  // The slot is an instant, the owner chose a wall clock: 07:00 in UTC+5:30 is 01:30 UTC.
+  const { dir, db, digest } = seed();
+  const now = Date.UTC(2026, 10, 16, 8, 0); // 13:30 the same day in Colombo
+  const slot = Date.UTC(2026, 10, 17, 1, 30); // 2026-11-17 07:00 in Colombo
+  try {
+    setUserTimezone(db, USER_ID, 'Asia/Colombo');
+    assert.equal(digestSlot(now, 'Asia/Colombo', 7), slot, 'the slot is the local hour, converted once, not rounded and not offset');
+    setDigestHour(db, digest.id, 7, slot);
+    setDigestEnabled(db, digest.id, true, slot);
+
+    const digestJobs = (): number => (db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE kind = 'digest'").get() as { n: number }).n;
+    assert.equal(tick(db, slot - 1, { digests: true }).digests, 0, 'one millisecond before the slot nothing is dispatched');
+    assert.equal(digestJobs(), 0);
+
+    assert.equal(tick(db, slot, { digests: true }).digests, 1, 'the tick that lands on the slot dispatches it');
+    assert.equal(getDigest(db, digest.id)?.next_run_at, Date.UTC(2026, 10, 18, 1, 30), 'and the next run is the same local hour tomorrow');
+
+    assert.equal(tick(db, slot + 1000, { digests: true }).digests, 0, 'the slot is advanced before the enqueue, so the next tick is quiet');
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
