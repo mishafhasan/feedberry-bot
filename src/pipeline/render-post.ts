@@ -72,6 +72,15 @@ export function renderArticle(article: Article, ivUrl: string, header: string): 
   };
 }
 
+/**
+ * What one rich message may upload. The Bot API takes 50 MB of multipart per request, and a 58.8 MB
+ * (19 photos) and a 63.7 MB body each answered 413 Request Entity Too Large — the whole post lost.
+ */
+export const RICH_UPLOAD_BYTES = 40 * 1024 * 1024;
+
+const overRichBudget = (files: MediaFile[]): boolean =>
+  files.filter((file) => !unsendable(file)).reduce((sum, file) => sum + file.size, 0) > RICH_UPLOAD_BYTES;
+
 /** Download mode has no `posts` row, so the engine supplies the text and the link is the input. */
 export function renderDownload(files: MediaFile[], meta: { title: string | null; artist: string | null; publishedAt?: number | null; platform: string; tz?: string }, link: string): MessagePlan {
   // The account names the source; its caption is the post's own words underneath.
@@ -83,7 +92,13 @@ export function renderDownload(files: MediaFile[], meta: { title: string | null;
   // A feed player line becomes the same label the scheduled door prints, never visible CDN text.
   const covered = files.some((file) => file.kind === 'video');
   const players = covered ? [] : body.players.filter((url) => !files.some((file) => file.url === url)).map(linkedVideo);
-  return richPlan(header, body.parts, [...files, ...players]);
+  const media = [...files, ...players];
+  // The same request-size rule as the scheduled door: classic albums carry every photo instead.
+  if (overRichBudget(media)) {
+    const caption = postHeader({ sourceTitle: artist ?? title, url: link, publishedAt: meta.publishedAt ?? null, platform: meta.platform, tz: meta.tz });
+    return renderAlbum(media, [caption, ...body.parts.map(esc)].filter((part) => part !== '').join('\n\n'));
+  }
+  return richPlan(header, body.parts, media);
 }
 
 /** ADR-023: the scheduled half of the rich layout — same header, the feed's de-duplicated words. */
@@ -94,6 +109,9 @@ function renderRichPost(post: PostRow, files: MediaFile[], extras: RenderExtras)
   // keeps that URL as the label `withVideoLinks` builds, so no direct URL reaches the reader as text.
   const covered = files.some((file) => file.kind === 'video');
   const media = covered ? files : [...files, ...body.players.filter((url) => !files.some((file) => file.url === url)).map(linkedVideo)];
+  // Telegram refuses a request body past ~32 MB (measured: a 19-photo, 33 MB post answered 413), so a
+  // post past the budget ships as classic albums with the classic caption — every photo still arrives.
+  if (overRichBudget(media)) return renderAlbum(media, bodyOf(post, extras));
   return richPlan(header, body.parts, media);
 }
 

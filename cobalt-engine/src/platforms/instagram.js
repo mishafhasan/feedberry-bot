@@ -334,11 +334,9 @@ export default function instagram(obj) {
         && Number.isFinite(item?.original_width / item?.original_height)
         && !ownShape(item, candidate);
 
-    /** The biggest candidate, taken from the post's own shape when the API offers one. */
+    /** The biggest candidate at all: a crop is still more of the post than a small full-shape rendition. */
     function pickCandidate(item) {
-        const candidates = [...(item?.image_versions2?.candidates ?? [])];
-        const own = candidates.filter((c) => ownShape(item, c));
-        return (own.length > 0 ? own : candidates)
+        return [...(item?.image_versions2?.candidates ?? [])]
             .reduce((best, c) => (best === undefined || c.width * c.height > best.width * best.height ? c : best), undefined);
     }
 
@@ -346,6 +344,8 @@ export default function instagram(obj) {
      * A feed URL carries a signed `stp` crop and answers 403 to any rewrite, so the post's own shape is
      * asked for once on the legacy media door, which signs it instead. Null keeps the API's answer:
      * a login wall answers this door too, and its redirect is no picture.
+     * shortcut: this door caps a photo at 1080 px wide, Instagram's own display ceiling; upgrade if a
+     * full-size uncropped URL ever appears.
      */
     async function uncroppedPhoto(id) {
         const res = await fetch(`https://www.instagram.com/p/${id}/media/?size=l`, {
@@ -354,7 +354,9 @@ export default function instagram(obj) {
             dispatcher
         }).catch(() => {});
         const location = res?.headers.get('location') ?? '';
-        return res?.status === 302 && /^https?:\/\/[^/]*\.(cdninstagram\.com|fbcdn\.net)\//i.test(location) ? location : null;
+        const signed = res?.status === 302 && /^https?:\/\/[^/]*\.(cdninstagram\.com|fbcdn\.net)\//i.test(location);
+        // `size=t` proves the same door signs 1:1 crops, so only a rendition with no crop beats the API's.
+        return signed && !/[?&]stp=c\d/.test(location) ? location : null;
     }
 
     function extractOldPost(data, id, alwaysProxy) {
