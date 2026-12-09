@@ -165,13 +165,14 @@ export default function instagram(obj) {
             dispatcher
         }).then(r => r.text()).catch(() => {});
 
-        let embedData = JSON.parse(data?.match(/"init",\[\],\[(.*?)\]\],/)[1]);
-
-        if (!embedData || !embedData?.contextJSON) return false;
-
-        embedData = JSON.parse(embedData.contextJSON);
-
-        return embedData;
+        // The embed stopped shipping its payload: a throw here used to end the chain before GraphQL.
+        try {
+            const embedData = JSON.parse(data?.match(/"init",\[\],\[(.*?)\]\],/)[1]);
+            if (!embedData?.contextJSON) return false;
+            return JSON.parse(embedData.contextJSON);
+        } catch {
+            return false;
+        }
     }
 
     async function getGQLParams(id, cookie) {
@@ -321,6 +322,41 @@ export default function instagram(obj) {
         return { error: "fetch.empty" };
     }
 
+    /** A candidate framed like the post itself: the feed API puts a 4:5 crop first on some posts. */
+    function ownShape(item, candidate) {
+        const ratio = item?.original_width / item?.original_height;
+        return Number.isFinite(ratio) && Number.isFinite(candidate?.width / candidate?.height)
+            && Math.abs(candidate.width / candidate.height - ratio) < 0.01;
+    }
+
+    /** A crop is only visible when the API states both shapes; an unstated one is left alone. */
+    const isCrop = (item, candidate) => candidate !== undefined
+        && Number.isFinite(item?.original_width / item?.original_height)
+        && !ownShape(item, candidate);
+
+    /** The biggest candidate, taken from the post's own shape when the API offers one. */
+    function pickCandidate(item) {
+        const candidates = [...(item?.image_versions2?.candidates ?? [])];
+        const own = candidates.filter((c) => ownShape(item, c));
+        return (own.length > 0 ? own : candidates)
+            .reduce((best, c) => (best === undefined || c.width * c.height > best.width * best.height ? c : best), undefined);
+    }
+
+    /**
+     * A feed URL carries a signed `stp` crop and answers 403 to any rewrite, so the post's own shape is
+     * asked for once on the legacy media door, which signs it instead. Null keeps the API's answer:
+     * a login wall answers this door too, and its redirect is no picture.
+     */
+    async function uncroppedPhoto(id) {
+        const res = await fetch(`https://www.instagram.com/p/${id}/media/?size=l`, {
+            redirect: 'manual',
+            headers: { 'user-agent': genericUserAgent },
+            dispatcher
+        }).catch(() => {});
+        const location = res?.headers.get('location') ?? '';
+        return res?.status === 302 && /^https?:\/\/[^/]*\.(cdninstagram\.com|fbcdn\.net)\//i.test(location) ? location : null;
+    }
+
     function extractOldPost(data, id, alwaysProxy) {
         const shortcodeMedia = data?.gql_data?.shortcode_media || data?.gql_data?.xdt_shortcode_media;
         const sidecar = shortcodeMedia?.edge_sidecar_to_children;
@@ -389,14 +425,14 @@ export default function instagram(obj) {
         }
     }
 
-    function extractNewPost(data, id, alwaysProxy) {
+    async function extractNewPost(data, id, alwaysProxy) {
         const carousel = data.carousel_media;
         const fileMetadata = postMetadata(data?.caption?.text, data?.user?.username);
         if (carousel) {
             const picker = carousel.filter(e => e?.image_versions2)
                 .map((e, i) => {
                     const type = e.video_versions ? "video" : "photo";
-                    const imageUrl = e.image_versions2.candidates[0].url;
+                    const imageUrl = pickCandidate(e)?.url;
 
                     let url = imageUrl;
                     let itemExt = type === "video" ? "mp4" : "jpg";
@@ -426,7 +462,9 @@ export default function instagram(obj) {
                             filename: `instagram_${id}_${i + 1}.jpg`
                         })
                     }
-                });
+                })
+                // A photo without a single candidate has no file to play.
+                .filter((item) => item.url);
 
             if (picker.length) return { picker, ...fileMetadata }
         } else if (data.video_versions) {
@@ -436,12 +474,17 @@ export default function instagram(obj) {
                 filename: `instagram_${id}.mp4`,
                 audioFilename: `instagram_${id}_audio`,
                 // A clip past the ceiling shows the post's own frame instead of bytes (ADR-027).
-                cover: data.image_versions2?.candidates?.[0]?.url,
+                cover: pickCandidate(data)?.url,
                 ...fileMetadata
             }
         } else if (data.image_versions2?.candidates) {
+            const best = pickCandidate(data);
+            // No candidate at all is no photo, which getPost answers as fetch.empty.
+            if (best === undefined) return;
+            // A crop is the API's preview of the post, not the post: the legacy door signs the full shape.
+            const url = isCrop(data, best) ? (await uncroppedPhoto(id)) ?? best.url : best.url;
             return {
-                urls: data.image_versions2.candidates[0].url,
+                urls: url,
                 isPhoto: true,
                 filename: `instagram_${id}.jpg`,
                 ...fileMetadata
@@ -492,7 +535,7 @@ export default function instagram(obj) {
             }
 
             // mobile api (bearer)
-            if (media_id && token) data = await requestMobileApi(media_id, { token });
+            if (media_id && token && !hasData(data)) data = await requestMobileApi(media_id, { token });
             throwIfAborted();
 
             // mobile api (no cookie, cookie)
@@ -526,7 +569,7 @@ export default function instagram(obj) {
         if (data?.gql_data) {
             result = extractOldPost(data, id, alwaysProxy)
         } else {
-            result = extractNewPost(data, id, alwaysProxy)
+            result = await extractNewPost(data, id, alwaysProxy)
         }
 
         if (result) return result;

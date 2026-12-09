@@ -53,6 +53,8 @@ export function detectSource(link: string, opts: DetectOptions): SourceRef {
       if (first === 'p' || first === 'reel' || first === 'tv') return single(u, platform, second ?? '');
       // A web share link spells the owner out: instagram.com/<user>/p/<code>.
       if (second === 'p' || second === 'reel' || second === 'tv') return single(u, platform, seg[2] ?? '');
+      // /share/<code> is one post behind a redirect; the code is a share id, so cobalt follows it.
+      if (first === 'share' && second) return single(u, platform, second);
       if (first === 'stories') throw new Coded(E.COOKIE_REQUIRED, 'stories need a session (ADR-017)');
       return profile(platform, `https://instagram.com/${user(first)}`, user(first), rsshub(opts, `/instagram/user/${user(first)}`));
     }
@@ -215,7 +217,7 @@ export function profileOfPost(link: string): string | null {
       return seg[0]?.startsWith('@') ? `https://tiktok.com/@${owner}` : null;
     case 'instagram':
       // A bare /p/<code> link does not name its owner; instagram.com/<user>/p/<code> does.
-      return seg[0] === 'p' || seg[0] === 'reel' || seg[0] === 'tv' || !seg[0] ? null : `https://instagram.com/${owner}`;
+      return seg[0] === 'p' || seg[0] === 'reel' || seg[0] === 'tv' || seg[0] === 'share' || !seg[0] ? null : `https://instagram.com/${owner}`;
     case 'facebook': {
       // fb.watch/<code> names no page at all.
       if (normalizeHost(u.hostname) === 'fb.watch') return null;
