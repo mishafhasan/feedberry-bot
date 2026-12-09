@@ -24,6 +24,8 @@ const BIG = 'https://scontent.cdninstagram.com/big.mp4';
 /** What the embed and the page answer now: no payload, no markers, no session. */
 const DEAD_EMBED = '"init",[],[{"contextJSON":null}]],';
 const DEAD_PAGE = '<html><head></head><body>Instagram</body></html>';
+/** The legacy media door signs the post's own shape; the feed API only signs a 4:5 crop. */
+const FULL = 'https://scontent.cdninstagram.com/full.jpg';
 
 interface Call {
   url: string;
@@ -31,7 +33,7 @@ interface Call {
 }
 
 /** One stubbed Instagram, recording every request the handler makes. */
-function stub(routes: { web?: () => Response }): Call[] {
+function stub(routes: { web?: () => Response; gql?: () => Response; media?: () => Response; embed?: () => Response }): Call[] {
   const calls: Call[] = [];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -41,16 +43,17 @@ function stub(routes: { web?: () => Response }): Call[] {
     if (url.includes('/api/v1/oembed/')) return json({ media_id: MEDIA_ID });
     if (url.includes('i.instagram.com/api/v1/media/')) return json({ message: 'login_required', status: 'fail' });
     if (url.includes('www.instagram.com/api/v1/media/')) return routes.web?.() ?? new Response('', { status: 429 });
-    if (url.includes('/embed/captioned/')) return html(DEAD_EMBED);
-    if (url.includes('/graphql/query')) return json({});
+    if (url.includes('/embed/captioned/')) return routes.embed?.() ?? html(DEAD_EMBED);
+    if (url.includes('/graphql/query')) return routes.gql?.() ?? json({});
     if (url.includes('/ajax/bulk-route-definitions/')) return html('{}');
+    if (url.includes('/media/?size=l')) return routes.media?.() ?? new Response('', { status: 404 });
     if (url.includes('www.instagram.com/p/')) return html(DEAD_PAGE);
     throw new Error(`unexpected fetch ${url}`);
   }) as typeof fetch;
   return calls;
 }
 
-const resolves = async (routes: { web?: () => Response } = {}) => {
+const resolves = async (routes: { web?: () => Response; gql?: () => Response; media?: () => Response; embed?: () => Response } = {}) => {
   const calls = stub(routes);
   const result = await instagram({ postId: ID }) as { urls?: string; cover?: string; isPhoto?: boolean; error?: string };
   return { result, calls };
@@ -64,6 +67,60 @@ test('the gql envelope no longer ends the chain: the error context is asked inst
   assert.equal(result.error, 'fetch.empty');
   assert.ok(calls.some((call) => call.url.includes('/ajax/bulk-route-definitions/')), 'a `{ gql_data: undefined }` answer must not count as data');
   assert.deepEqual(webCalls(calls), [], 'the web API answers 429 without a session, so it is never asked');
+});
+
+test('a dead embed page no longer ends the chain before graphql', async () => {
+  const { result, calls } = await resolves({
+    // No `"init"` marker at all: the page that used to throw out of the handler.
+    embed: () => html(DEAD_PAGE),
+    gql: () => json({ data: { shortcode_media: { display_url: PHOTO, owner: { username: 'creator' } } } }),
+  });
+
+  assert.equal(result.isPhoto, true, 'the rung after the dead embed still answers');
+  assert.equal(result.urls, PHOTO);
+  assert.ok(calls.some((call) => call.url.includes('/graphql/query')));
+});
+
+test('a cropped single photo is asked again on the legacy door for its own shape', async () => {
+  setCookies({ instagram: ['sessionid=abc; ds_user_id=1'] });
+  const { result, calls } = await resolves({
+    web: () => json({ status: 'ok', items: [{
+      original_width: 1536,
+      original_height: 2048,
+      image_versions2: { candidates: [{ url: PHOTO, width: 1536, height: 1920 }, { url: COVER, width: 864, height: 1080 }] },
+    }] }),
+    media: () => new Response('', { status: 302, headers: { location: FULL } }),
+  });
+
+  assert.equal(result.urls, FULL, 'the signed crop is replaced by the post\'s own shape');
+  assert.equal(calls.filter((call) => call.url.includes('/media/?size=l')).length, 1, 'one legacy request, no more');
+});
+
+test('an uncropped photo keeps the API answer and asks the legacy door nothing', async () => {
+  setCookies({ instagram: ['sessionid=abc; ds_user_id=1'] });
+  const { result, calls } = await resolves({
+    web: () => json({ status: 'ok', items: [{
+      original_width: 1536,
+      original_height: 2048,
+      image_versions2: { candidates: [{ url: COVER, width: 864, height: 1080 }, { url: PHOTO, width: 1536, height: 2048 }] },
+    }] }),
+  });
+
+  assert.equal(result.urls, PHOTO, 'the biggest candidate in the post\'s own shape wins, whatever order it comes in');
+  assert.ok(!calls.some((call) => call.url.includes('/media/?size=l')));
+});
+
+test('a photo the API only knows as a crop keeps the crop when the legacy door fails', async () => {
+  setCookies({ instagram: ['sessionid=abc; ds_user_id=1'] });
+  const { result } = await resolves({
+    web: () => json({ status: 'ok', items: [{
+      original_width: 1536,
+      original_height: 2048,
+      image_versions2: { candidates: [{ url: PHOTO, width: 1536, height: 1920 }] },
+    }] }),
+  });
+
+  assert.equal(result.urls, PHOTO, 'a lost legacy answer never costs the post');
 });
 
 test('a session reaches the web API in two requests and returns the photo', async () => {

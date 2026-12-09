@@ -23,6 +23,15 @@ test('M2 registry: Instagram profile normalizes and routes through RSSHub', () =
   assert.equal(detectSource('https://instagram.com/p/C1xYz/', opts).strategy, 'single_post');
 });
 
+test('M2 registry: an Instagram share link is one post behind a redirect, never a profile named share', () => {
+  const ref = detectSource('https://www.instagram.com/share/E8LoFD8W7', opts);
+  assert.equal(ref.strategy, 'single_post');
+  assert.equal(ref.canonicalUrl, 'https://instagram.com/share/E8LoFD8W7', 'cobalt follows the redirect itself');
+  assert.deepEqual(classifyLink('https://www.instagram.com/share/E8LoFD8W7', opts), { kind: 'post', profileUrl: null }, 'a share link names no owner');
+  // A share link that spells its own kind out is a shortcode after all.
+  assert.equal(detectSource('https://instagram.com/share/p/C1xYz/', opts).externalId, 'C1xYz');
+});
+
 test('M2 registry: Threads accepts both hosts, canonical is threads.com, RSSHub gets the bare user (OQ-4)', () => {
   const net = detectSource('https://www.threads.net/@zuck', opts);
   const com = detectSource('https://threads.com/@zuck', opts);
