@@ -297,6 +297,20 @@ export function classifyLink(link: string, opts: DetectOptions): LinkMatch {
   return { kind: 'post', profileUrl: profileUrl !== null && addable(profileUrl, opts) ? profileUrl : null };
 }
 
+/**
+ * `?img_index=N` names one slide of an Instagram album, 1-based (img_index=10 is the 10th picture):
+ * the reader asked for that picture, so a download ships it instead of the whole set. Null otherwise.
+ */
+export function slideIndex(link: string): number | null {
+  try {
+    const raw = new URL(link.trim()).searchParams.get('img_index');
+    const index = Number(raw);
+    return raw !== null && raw.trim() !== '' && Number.isInteger(index) && index >= 1 ? index - 1 : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A URL token in a message. `www.` is the one scheme-less form accepted: a sentence never says it by accident. */
 const LINK_TOKEN = /https?:\/\/[^\s<>"'`]+|(?<![\w.])www\.[^\s<>"'`]+/gi;
 
