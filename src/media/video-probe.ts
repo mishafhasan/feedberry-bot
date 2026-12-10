@@ -31,6 +31,13 @@ export function telegramPhotoFits({ width, height }: ImageDimensions): boolean {
     && Math.max(width, height) <= Math.min(width, height) * 20;
 }
 
+/** Telegram stores a photo at most this many pixels on its long side, whatever was uploaded. */
+export const TELEGRAM_PHOTO_SIDE = 2560;
+
+/** True when Telegram would hand the reader fewer pixels than the file carries. */
+export const telegramDownscales = ({ width, height }: ImageDimensions): boolean =>
+  Math.max(width, height) > TELEGRAM_PHOTO_SIDE;
+
 /** Image dimensions through the same ffprobe runtime the production image already installs. */
 export async function probeDimensions(file: string): Promise<ImageDimensions | null> {
   if (!hasFFmpeg()) return null;

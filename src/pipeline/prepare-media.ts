@@ -1,6 +1,6 @@
 import { rm, stat } from 'node:fs/promises';
 import type { MediaEngine, MediaItem, ResolvedMedia } from '../media/media-engine.ts';
-import { probeDimensions, telegramPhotoFits } from '../media/video-probe.ts';
+import { probeDimensions, telegramDownscales, telegramPhotoFits, type ImageDimensions } from '../media/video-probe.ts';
 import { log } from '../obs/log.ts';
 import { Coded, E, isCoded } from '../platform/errors.ts';
 import type { MediaFile } from '../render/message-plan.ts';
@@ -23,6 +23,11 @@ export interface PrepareOptions {
   ladderUrl?: string;
   /** ADR-022: an RSS album keeps the bytes of an oversized clip, because its stand-in frame is cut from them. */
   keepOversizedVideo?: boolean;
+  /**
+   * A social post keeps a picture's own pixels: a photo Telegram would shrink ships as a document.
+   * The RSS/blog album is untouched — its pictures stay inline photos.
+   */
+  keepPhotoPixels?: boolean;
   /**
    * ADR-027/031, called when a clip ends up link-only or no photo survived: the page's own
    * `og:image`. One page fetch on either rare path, never on the common inline one.
@@ -165,7 +170,7 @@ async function posterFile(engine: MediaEngine, url: string, dir: string, signal:
   try {
     const path = await engine.download({ kind: 'photo', url, picker: false }, dir, signal);
     const size = (await stat(path)).size;
-    await ensurePhotoFits(path);
+    await photoDimensions(path);
     return { path, kind: 'photo', size, url };
   } catch (err) {
     log('warn', 'poster_failed', { code: isCoded(err) ? err.code : 'unknown', cause: err instanceof Error ? err.message : String(err) });
@@ -177,17 +182,24 @@ async function posterFile(engine: MediaEngine, url: string, dir: string, signal:
 async function saved(engine: MediaEngine, item: MediaItem, dir: string, options: OperationOptions): Promise<MediaFile> {
   const path = await engine.download(item, dir, options.signal);
   const size = (await stat(path)).size;
-  if (item.kind === 'photo') await ensurePhotoFits(path);
-  return { path, kind: item.kind, size, url: item.url };
+  if (item.kind !== 'photo') return { path, kind: item.kind, size, url: item.url };
+  const dimensions = await photoDimensions(path);
+  // Telegram re-encodes every photo down to 2560 px; a social post keeps its pixels as a file instead.
+  const keep = options.keepPhotoPixels === true && dimensions !== null && telegramDownscales(dimensions);
+  return { path, kind: keep ? 'document' : 'photo', size, url: item.url };
 }
 
-/** Telegram refuses the whole rich message when one photo exceeds its dimension limits. */
-async function ensurePhotoFits(path: string): Promise<void> {
+/**
+ * The dimensions a photo carries, or a refusal: Telegram rejects the whole rich message when one
+ * photo exceeds its dimension limits.
+ */
+async function photoDimensions(path: string): Promise<ImageDimensions | null> {
   const dimensions = await probeDimensions(path);
   if (dimensions !== null && !telegramPhotoFits(dimensions)) {
     await rm(path, { force: true });
     throw new Coded(E.TOO_LARGE, `photo dimensions ${dimensions.width}x${dimensions.height}`);
   }
+  return dimensions;
 }
 
 /**
