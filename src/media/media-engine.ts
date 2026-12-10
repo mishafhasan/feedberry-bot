@@ -47,10 +47,10 @@ const KIND: Record<string, MediaKind> = {
 };
 
 /** The engine's own type names, for building a download descriptor. */
-const ENGINE_TYPE: Record<MediaKind, string> = { photo: 'photo', video: 'video', audio: 'audio', animation: 'gif' };
+const ENGINE_TYPE: Record<MediaKind, string> = { photo: 'photo', video: 'video', audio: 'audio', animation: 'gif', document: 'photo' };
 
 /** A muxed download writes through ffmpeg, which reads the container from the name. */
-const FILE_EXT: Record<MediaKind, string> = { photo: 'jpg', video: 'mp4', audio: 'm4a', animation: 'mp4' };
+const FILE_EXT: Record<MediaKind, string> = { photo: 'jpg', video: 'mp4', audio: 'm4a', animation: 'mp4', document: 'jpg' };
 
 export const cobaltEngine: MediaEngine = {
   async resolve(url, signal, quality) {

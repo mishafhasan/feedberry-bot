@@ -16,7 +16,7 @@ import { fetchThreadsThread, threadText } from '../platform/feed/threads.ts';
 import { fetchYouTubePost, youtubePostId, youtubePoster } from '../platform/feed/youtube-post.ts';
 import type { Http } from '../platform/http.ts';
 import { CONTENT_KINDS, filterByContentTypes, parseContentTypes, type ContentKind } from '../platform/content-types.ts';
-import { classifyLink, detectSource, isWebsitePage, linksIn, profileFromAuthor, profileOfPost, sectionOf, type DetectOptions, type LinkMatch, type SourceRef } from '../platform/registry.ts';
+import { classifyLink, detectSource, isWebsitePage, linksIn, profileFromAuthor, profileOfPost, sectionOf, slideIndex, type DetectOptions, type LinkMatch, type SourceRef } from '../platform/registry.ts';
 import { pinOwner } from '../platform/pinterest-pin.ts';
 import { pageMeta } from '../platform/page-text.ts';
 import { youtubeChannelOf } from '../platform/youtube-channel.ts';
@@ -1188,7 +1188,10 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
         // schedule decides it; a clip the extractor did find is never replaced (R14).
         const fromFeed = MEDIA_FROM_FEED.has(ref.platform) ? feedPhotos(own?.item.media ?? []) : [];
         const engineClip = resolvedItems.some((item) => item.kind === 'video' || item.kind === 'animation');
-        const items = !engineClip && fromFeed.length > resolvedItems.length ? fromFeed : resolvedItems;
+        const album = !engineClip && fromFeed.length > resolvedItems.length ? fromFeed : resolvedItems;
+        // `?img_index=N` names one slide of an album (1-based): ship that picture, not the set.
+        const named = slideIndex(link);
+        const items = named !== null && album[named] !== undefined ? [album[named]] : album;
         // The page states the date first, the extractor second; the account's own feed last, because a
         // datacenter IP can lose the page and not every extractor carries a date (§5.4).
         const publishedAt = meta.publishedAt ?? resolvedAt ?? own?.item.publishedAt ?? null;
@@ -1201,6 +1204,8 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
         const files = await prepareMedia(deps.media, items, dir, {
           maxMb: deps.cfg.limits.maxDownloadMb,
           ladderUrl: ladderFor(ref.platform, ref.canonicalUrl),
+          // A post's picture keeps its own pixels; Telegram would shrink it as a photo.
+          keepPhotoPixels: true,
           // The page was already read for its name and date: its poster is free (ADR-027).
           poster: async () => meta.image,
           // Instagram's post card is the post's own picture, even when RSSHub times out (ADR-031).
@@ -1356,7 +1361,7 @@ async function pagePostDelivery(deps: BotDeps, post: PagePost, link: string, dir
   const poster = async (): Promise<string | null> => (await pageMeta(deps.http, link)).image;
   let files: MediaFile[] = [];
   try {
-    files = await prepareMedia(deps.media, post.items, dir, { maxMb: deps.cfg.limits.maxDownloadMb, poster });
+    files = await prepareMedia(deps.media, post.items, dir, { maxMb: deps.cfg.limits.maxDownloadMb, poster, keepPhotoPixels: true });
   } catch (err) {
     // Over the size cap the post still ships its words; the media is the part that is lost.
     log('warn', 'page_media_failed', { code: isCoded(err) ? err.code : 'unknown' });
