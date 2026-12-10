@@ -1,5 +1,5 @@
 import { GrammyError, InputFile, type Api } from 'grammy';
-import type { InputRichMessage } from 'grammy/types';
+import type { InputMediaPhoto, InputRichMessage } from 'grammy/types';
 import { log } from '../obs/log.ts';
 import { Coded, E, isCoded } from '../platform/errors.ts';
 import { chunk } from '../render/albums.ts';
@@ -72,7 +72,7 @@ export class TelegramSender {
   }
 
   /** R2/R6/R9/R10/R11: one media message, caption split into that caption plus reply-chained texts. */
-  private async sendSingle(target: Target, kind: 'photo' | 'video' | 'animation' | 'audio', file: string, caption: string, remote = false): Promise<number[]> {
+  private async sendSingle(target: Target, kind: 'photo' | 'video' | 'animation' | 'audio' | 'document', file: string, caption: string, remote = false): Promise<number[]> {
     const parts = splitMessage(caption, CAPTION_LIMIT);
     const first = parts[0] ?? '';
     // A URL is sent as-is (Telegram fetches it); a local path is uploaded.
@@ -80,6 +80,7 @@ export class TelegramSender {
     const message = await this.run(target, 1, async () => {
       const body = this.mediaBody(target, first);
       if (kind === 'photo') return this.api.sendPhoto(target.chatId, input, body);
+      if (kind === 'document') return this.api.sendDocument(target.chatId, input, body);
       if (kind === 'video') return this.api.sendVideo(target.chatId, input, { ...body, supports_streaming: true });
       if (kind === 'animation') return this.api.sendAnimation(target.chatId, input, body);
       return this.api.sendAudio(target.chatId, input, body);
@@ -156,7 +157,7 @@ export class TelegramSender {
   }
 
   /** R3/R4: groups of 10, caption on the first item only, groups reply to each other. */
-  private async sendAlbum(target: Target, items: Array<{ file: string; kind: 'photo' | 'video' }>, caption: string): Promise<number[]> {
+  private async sendAlbum(target: Target, items: Array<{ file: string; kind: 'photo' | 'video' | 'document' }>, caption: string): Promise<number[]> {
     const parts = splitMessage(caption, CAPTION_LIMIT);
     const ids: number[] = [];
     let replyTo: number | undefined;
@@ -175,7 +176,8 @@ export class TelegramSender {
           ...(itemIndex === 0 && head ? { caption: head, parse_mode: 'HTML' as const } : {}),
         }));
         // OQ-12: an album reserves one token per item against the group/global buckets.
-        const messages = await this.run(target, group.length, () => this.api.sendMediaGroup(target.chatId, media, this.groupBody(target, replyTo)));
+        // shortcut: grammY's typings take one media family per group; the API accepts documents beside photos.
+        const messages = await this.run(target, group.length, () => this.api.sendMediaGroup(target.chatId, media as InputMediaPhoto[], this.groupBody(target, replyTo)));
         messageIds = messages.map((message) => message.message_id);
       }
 
@@ -192,7 +194,7 @@ export class TelegramSender {
   }
 
   /** The album item that could not join a group: same caption and reply rules, one media message. */
-  private async sendLone(target: Target, item: { file: string; kind: 'photo' | 'video' }, replyTo: number | undefined, caption?: string): Promise<number> {
+  private async sendLone(target: Target, item: { file: string; kind: 'photo' | 'video' | 'document' }, replyTo: number | undefined, caption?: string): Promise<number> {
     const body = {
       parse_mode: 'HTML' as const,
       message_thread_id: target.messageThreadId ?? undefined,
@@ -201,7 +203,9 @@ export class TelegramSender {
     };
     const input = new InputFile(item.file);
     const message = await this.run(target, 1, async () =>
-      item.kind === 'photo' ? this.api.sendPhoto(target.chatId, input, body) : this.api.sendVideo(target.chatId, input, { ...body, supports_streaming: true }),
+      item.kind === 'photo' ? this.api.sendPhoto(target.chatId, input, body)
+      : item.kind === 'document' ? this.api.sendDocument(target.chatId, input, body)
+      : this.api.sendVideo(target.chatId, input, { ...body, supports_streaming: true }),
     );
     return message.message_id;
   }
