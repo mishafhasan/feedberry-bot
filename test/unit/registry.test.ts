@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Coded, E } from '../../src/platform/errors.ts';
-import { classifyLink, detectSource, isListingUrl, isSectionSource, isSectionUrl, isWebsitePage, linksIn, profileFromAuthor, profileOfPost, sectionOf } from '../../src/platform/registry.ts';
+import { classifyLink, detectSource, isListingUrl, isSectionSource, isSectionUrl, isWebsitePage, linksIn, profileFromAuthor, profileOfPost, sectionOf, slideIndex } from '../../src/platform/registry.ts';
 
 const opts = { rsshubBase: 'http://rsshub.test', telegramBeta: false };
 
@@ -21,6 +21,16 @@ test('M2 registry: Instagram profile normalizes and routes through RSSHub', () =
   assert.equal(ref.feedUrl, 'http://rsshub.test/instagram/user/cristiano');
   assert.equal(ref.strategy, 'rsshub');
   assert.equal(detectSource('https://instagram.com/p/C1xYz/', opts).strategy, 'single_post');
+});
+
+test('M2 registry: ?img_index names one slide of an album, 1-based', () => {
+  assert.equal(slideIndex('https://www.instagram.com/p/DaI2heHijmO/?img_index=10'), 9, 'img_index=10 is the 10th picture, zero-based 9');
+  assert.equal(slideIndex('https://instagram.com/p/X/?img_index=1'), 0, 'the first picture');
+  assert.equal(slideIndex('https://instagram.com/p/X/'), null, 'no index: the whole album');
+  assert.equal(slideIndex('https://instagram.com/p/X/?img_index='), null, 'an empty value is no index');
+  assert.equal(slideIndex('https://instagram.com/p/X/?img_index=0'), null, 'there is no 0th slide');
+  assert.equal(slideIndex('https://instagram.com/p/X/?img_index=ten'), null);
+  assert.equal(slideIndex('not a url'), null);
 });
 
 test('M2 registry: an Instagram share link is one post behind a redirect, never a profile named share', () => {

@@ -11,7 +11,7 @@ import { hasFFmpeg } from 'cobalt-engine';
 import type { MediaEngine, MediaItem } from '../../src/media/media-engine.ts';
 import { DOWNLOAD_BUDGET_MS, EXTRACT_BUDGET_MS, mediaSignal, prepareMedia, withPosters } from '../../src/pipeline/prepare-media.ts';
 import { Coded, E } from '../../src/platform/errors.ts';
-import { probeDimensions, telegramPhotoFits } from '../../src/media/video-probe.ts';
+import { probeDimensions, telegramDownscales, telegramPhotoFits } from '../../src/media/video-probe.ts';
 
 const MB = 1024 * 1024;
 const OVER = 51 * MB;
@@ -424,6 +424,58 @@ test('Telegram photo dimensions enforce the sum and aspect-ratio boundaries', ()
   assert.equal(telegramPhotoFits({ width: 21, height: 1 }), false);
   for (const dimensions of [{ width: 0, height: 1 }, { width: -1, height: 1 }, { width: 1.5, height: 1 }, { width: NaN, height: 1 }, { width: Infinity, height: 1 }]) {
     assert.equal(telegramPhotoFits(dimensions), false);
+  }
+});
+
+test('stage 5: Telegram stores a photo at 2560 px, so a bigger picture is delivered as a file', () => {
+  assert.equal(telegramDownscales({ width: 2560, height: 1920 }), false, 'at the ceiling nothing is lost');
+  assert.equal(telegramDownscales({ width: 3024, height: 4032 }), true, 'a 3024x4032 original would arrive at 2560');
+});
+
+test('stage 5: a social post ships a photo Telegram would shrink as a document, pixels intact', { skip: !hasFFmpeg() }, async () => {
+  const dir = work();
+  const engine: MediaEngine = {
+    async resolve() { throw new Error('not used'); },
+    async download(_item, into) {
+      const path = join(into, 'big.ppm');
+      writeFileSync(path, ppm(3024, 4032));
+      return path;
+    },
+  };
+  const small: MediaEngine = {
+    async resolve() { throw new Error('not used'); },
+    async download(_item, into) {
+      const path = join(into, 'small.ppm');
+      writeFileSync(path, ppm(1600, 1200));
+      return path;
+    },
+  };
+  try {
+    const [big] = await prepareMedia(engine, [{ kind: 'photo', url: URL_1080, picker: false }], dir, { ...options(), keepPhotoPixels: true });
+    assert.equal(big?.kind, 'document', 'the 4.37 MB original survives only as a file');
+
+    const [plain] = await prepareMedia(small, [{ kind: 'photo', url: URL_720, picker: false }], dir, { ...options(), keepPhotoPixels: true });
+    assert.equal(plain?.kind, 'photo', 'a picture under the ceiling stays an inline photo');
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('stage 5: the RSS album keeps its big pictures as photos, the social rule does not reach it', { skip: !hasFFmpeg() }, async () => {
+  const dir = work();
+  const engine: MediaEngine = {
+    async resolve() { throw new Error('not used'); },
+    async download(_item, into) {
+      const path = join(into, 'blog.ppm');
+      writeFileSync(path, ppm(3024, 4032));
+      return path;
+    },
+  };
+  try {
+    const [kept] = await prepareMedia(engine, [{ kind: 'photo', url: URL_1080, picker: false }], dir, options());
+    assert.equal(kept?.kind, 'photo', 'a blog album is untouched: Telegram compresses its pictures as before');
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 

@@ -26,6 +26,8 @@ const DEAD_EMBED = '"init",[],[{"contextJSON":null}]],';
 const DEAD_PAGE = '<html><head></head><body>Instagram</body></html>';
 /** The legacy media door signs the post's own shape; the feed API only signs a 4:5 crop. */
 const FULL = 'https://scontent.cdninstagram.com/full.jpg';
+/** The same door signs a crop for some sizes (`size=t`), which is no better than the API's. */
+const CROPPED_DOOR = 'https://scontent.cdninstagram.com/cropped.jpg?stp=c0.256.1536.1536a_dst-jpg_e35_tt6';
 
 interface Call {
   url: string;
@@ -106,8 +108,22 @@ test('an uncropped photo keeps the API answer and asks the legacy door nothing',
     }] }),
   });
 
-  assert.equal(result.urls, PHOTO, 'the biggest candidate in the post\'s own shape wins, whatever order it comes in');
+  assert.equal(result.urls, PHOTO, 'the biggest candidate wins, whatever order it comes in');
   assert.ok(!calls.some((call) => call.url.includes('/media/?size=l')));
+});
+
+test('a small full-shape candidate never beats a much bigger crop', async () => {
+  setCookies({ instagram: ['sessionid=abc; ds_user_id=1'] });
+  const { result } = await resolves({
+    web: () => json({ status: 'ok', items: [{
+      original_width: 1536,
+      original_height: 2048,
+      // A post whose only own-shape rendition is a 640-wide thumbnail, beside a 1536-wide feed crop.
+      image_versions2: { candidates: [{ url: PHOTO, width: 1536, height: 1920 }, { url: COVER, width: 640, height: 853 }] },
+    }] }),
+  });
+
+  assert.equal(result.urls, PHOTO, 'a thumbnail in the right shape is still a thumbnail');
 });
 
 test('a photo the API only knows as a crop keeps the crop when the legacy door fails', async () => {
@@ -121,6 +137,20 @@ test('a photo the API only knows as a crop keeps the crop when the legacy door f
   });
 
   assert.equal(result.urls, PHOTO, 'a lost legacy answer never costs the post');
+});
+
+test('a door that signs its own crop never replaces the API answer', async () => {
+  setCookies({ instagram: ['sessionid=abc; ds_user_id=1'] });
+  const { result } = await resolves({
+    web: () => json({ status: 'ok', items: [{
+      original_width: 1536,
+      original_height: 2048,
+      image_versions2: { candidates: [{ url: PHOTO, width: 1536, height: 1920 }] },
+    }] }),
+    media: () => new Response('', { status: 302, headers: { location: CROPPED_DOOR } }),
+  });
+
+  assert.equal(result.urls, PHOTO, 'a 1:1 or 4:5 door rendition is no better than the API\'s crop');
 });
 
 test('a session reaches the web API in two requests and returns the photo', async () => {

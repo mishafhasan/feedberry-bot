@@ -35,9 +35,10 @@ const post: PostRow = {
 };
 
 /** Two clips that fit, one that does not, two photos, and the frame standing in for the big clip. */
+// The two clips stay inside the rich message's upload budget: past it the post ships as classic albums.
 const poster = (): MediaFile[] => [
-  { path: 'v1.mp4', kind: 'video', size: 20 * 1024 * 1024, url: 'https://cdn.test/v1.mp4' },
-  { path: 'v2.mp4', kind: 'video', size: 20 * 1024 * 1024, url: 'https://cdn.test/v2.mp4' },
+  { path: 'v1.mp4', kind: 'video', size: 16 * 1024 * 1024, url: 'https://cdn.test/v1.mp4' },
+  { path: 'v2.mp4', kind: 'video', size: 16 * 1024 * 1024, url: 'https://cdn.test/v2.mp4' },
   { path: 'v3.mp4', kind: 'video', size: OVER, url: BIG },
   { path: 'i1.jpg', kind: 'photo', size: 1024, url: 'https://cdn.test/i1.jpg' },
   { path: 'i2.jpg', kind: 'photo', size: 1024, url: 'https://cdn.test/i2.jpg' },

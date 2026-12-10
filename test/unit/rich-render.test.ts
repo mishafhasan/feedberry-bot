@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { PostRow } from '../../src/db/repos/posts.ts';
 import { renderPost } from '../../src/pipeline/render-post.ts';
+import { albumMedia } from '../../src/render/video.ts';
 import { RICH_TEXT_LIMIT, type MediaFile } from '../../src/render/message-plan.ts';
 
 const post = (summary: string): PostRow => ({
@@ -61,6 +62,73 @@ test('rich: audio stands as its own block, never inside the slideshow', () => {
   const slide = plan.html.match(/<tg-slideshow>.*?<\/tg-slideshow>/)?.[0] ?? '';
   assert.ok(!slide.includes('<audio'), 'no audio inside the slideshow');
   assert.deepEqual(plan.media.map((m) => m.kind), ['audio', 'photo']);
+});
+
+test('rich: one file makes the album files, because Telegram refuses to mix a file with photos', () => {
+  const media = albumMedia([
+    { path: 'small.jpg', kind: 'photo', size: 400 * 1024 },
+    { path: 'big.jpg', kind: 'document', size: 4 * 1024 * 1024 },
+    { path: 'clip.mp4', kind: 'video', size: 2 * 1024 * 1024 },
+  ]);
+
+  assert.deepEqual(media.map((item) => item.kind), ['document', 'document', 'document'], 'a 400 "document can\'t be mixed" is not a delivery');
+});
+
+test('rich: every large picture gets its own document block after the slideshow, in order', () => {
+  const plan = renderPost(post('two files'), 'album', [
+    { path: 'a.jpg', kind: 'document', size: 4 * 1024 * 1024 },
+    { path: 'b.jpg', kind: 'photo', size: 300 * 1024 },
+    { path: 'c.jpg', kind: 'document', size: 3 * 1024 * 1024 },
+  ], extras);
+  const html = plan.kind === 'rich' ? plan.html : '';
+
+  const first = html.indexOf('<tg-document src="tg://document?id=m0">');
+  const second = html.indexOf('<tg-document src="tg://document?id=m2">');
+  assert.ok(first > html.indexOf('</tg-slideshow>'), 'files follow the slideshow');
+  assert.ok(second > first, 'both files render, in album order');
+  assert.ok(html.indexOf('<blockquote') > second, 'the words come after the files');
+  assert.match(html, /<tg-slideshow><img src="tg:\/\/photo\?id=m1"\/><\/tg-slideshow>/, 'the small picture keeps the slideshow');
+});
+
+test('rich: the budget counts documents too, so a file-heavy album falls back to classic groups', () => {
+  const docs = Array.from({ length: 3 }, (_, index) => ({ path: `${index}.jpg`, kind: 'document' as const, size: 20 * 1024 * 1024 }));
+  const plan = renderPost(post('sixty megabytes'), 'album', docs, extras);
+
+  assert.equal(plan.kind, 'album', '60 MB of documents would 413 a rich message');
+  assert.deepEqual(plan.kind === 'album' ? [...new Set(plan.items.map((item) => item.kind))] : [], ['document'], 'and the groups stay homogeneous');
+});
+
+test('rich: the slideshow shows the small picture, the file follows it, then the words', () => {
+  const plan = renderPost(post('mixed post'), 'album', [
+    { path: 'small.jpg', kind: 'photo', size: 400 * 1024 },
+    { path: 'big.jpg', kind: 'document', size: 4 * 1024 * 1024 },
+  ], extras);
+  const html = plan.kind === 'rich' ? plan.html : '';
+
+  const slideshow = html.indexOf('<tg-slideshow>');
+  const document = html.indexOf('<tg-document src="tg://document?id=m1">');
+  const quote = html.indexOf('<blockquote');
+  assert.ok(slideshow >= 0 && document > slideshow && quote > document, `order: slideshow ${slideshow}, file ${document}, words ${quote}`);
+  assert.doesNotMatch(html.slice(slideshow, html.indexOf('</tg-slideshow>')), /tg-document/, 'a file never rides the slideshow');
+});
+
+test('rich: a file rides the rich message as tg-document, at its own bytes', () => {
+  const plan = renderPost(post('the original file'), 'album', [{ path: 'big.jpg', kind: 'document', size: 4 * 1024 * 1024 }], extras);
+
+  assert.equal(plan.kind, 'rich', 'one message keeps the header, the time and the words');
+  assert.match(plan.kind === 'rich' ? plan.html : '', /<tg-document src="tg:\/\/document\?id=m0"><\/tg-document>/);
+  assert.doesNotMatch(plan.kind === 'rich' ? plan.html : '', /<tg-slideshow>/, 'a file cannot ride the slideshow');
+  assert.deepEqual(plan.kind === 'rich' ? plan.media : [], [{ id: 'm0', file: 'big.jpg', kind: 'document' }]);
+});
+
+test('rich: a carousel past Telegram\'s request size ships as classic albums, every photo kept', () => {
+  // The wild case: 19 photos totalling 58.8 MB answered 413 on sendRichMessage.
+  const carousel = Array.from({ length: 19 }, (_, index) => ({ path: `${index}.jpg`, kind: 'photo' as const, size: 3 * 1024 * 1024 }));
+  const plan = renderPost(post('nineteen photos'), 'album', carousel, extras);
+
+  assert.equal(plan.kind, 'album', 'one rich message past the budget would 413 and lose the whole post');
+  assert.equal(plan.kind === 'album' ? plan.items.length : 0, 19, 'no photo is dropped by the fallback');
+  assert.match(plan.kind === 'album' ? plan.caption : '', /nineteen photos/);
 });
 
 test('rich: a video over 50 MB never uploads, it keeps a labelled link', () => {
