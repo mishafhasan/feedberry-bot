@@ -22,11 +22,15 @@ export const overCeiling = (file: MediaFile): boolean => file.size > MAX_UPLOAD_
  */
 export const unsendable = (file: MediaFile): boolean => file.path === '' || overCeiling(file);
 
-/** R15: what an album may upload — anything past the ceiling is left out, the caption links it. */
-export function albumMedia(files: MediaFile[]): Array<{ file: string; kind: 'photo' | 'video' }> {
-  return files
-    .filter((file) => !unsendable(file))
-    .map((file) => ({ file: file.path, kind: file.kind === 'video' ? 'video' : 'photo' }));
+/** R15: what an album may upload. Telegram refuses a group that mixes a file with photos or clips,
+ * so one file makes the whole album files — same order, every item at its own pixels. */
+export function albumMedia(files: MediaFile[]): Array<{ file: string; kind: 'photo' | 'video' | 'document' }> {
+  const sendable = files.filter((file) => !unsendable(file));
+  const asFiles = sendable.some((file) => file.kind === 'document');
+  return sendable.map((file) => ({
+    file: file.path,
+    kind: asFiles ? 'document' : file.kind === 'video' ? 'video' : 'photo',
+  }));
 }
 
 /** R15: the caption line that links a video the bot cannot upload. */

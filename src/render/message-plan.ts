@@ -1,5 +1,5 @@
 /** The pipeline's rendering contract (§8): a plan is data, sending is stage 7. */
-export type MediaKind = 'photo' | 'video' | 'audio' | 'animation';
+export type MediaKind = 'photo' | 'video' | 'audio' | 'animation' | 'document';
 
 /** One downloaded file, ready to upload. */
 export interface MediaFile {
@@ -17,11 +17,11 @@ export type MessagePlan =
   /** `previewUrl` pins the link preview to one URL (the Instant View page, not the original). */
   | { kind: 'text'; text: string; previewUrl?: string }
   | { kind: 'link_only'; text: string }
-  | { kind: 'photo' | 'video' | 'animation' | 'audio'; file: string; caption: string }
+  | { kind: 'photo' | 'video' | 'animation' | 'audio' | 'document'; file: string; caption: string }
   /** R7/R8: thumbnail photo, then the source link. `remote` means Telegram fetches it itself. */
   | { kind: 'thumbnail'; file: string; caption: string; link: string; remote?: boolean }
-  /** R3/R4: one `sendMediaGroup` per 10 items. Photos and videos may share a group. */
-  | { kind: 'album'; items: Array<{ file: string; kind: 'photo' | 'video' }>; caption: string }
+  /** R3/R4: one `sendMediaGroup` per 10 items. Photos and videos may share a group; a document rides as a file. */
+  | { kind: 'album'; items: Array<{ file: string; kind: 'photo' | 'video' | 'document' }>; caption: string }
   /** ADR-023/025: one rich message — html with `tg://…?id=` refs into `media`, uploaded by stage 7. */
   | { kind: 'rich'; html: string; media: Array<{ id: string; file: string; kind: MediaKind }> }
   /** ADR-024: unused since ADR-025 (the quote expands in the client); kept so the sender stays as it was. */
