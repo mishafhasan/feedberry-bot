@@ -73,8 +73,8 @@ export function renderArticle(article: Article, ivUrl: string, header: string): 
 }
 
 /**
- * What one rich message may upload. The Bot API takes 50 MB of multipart per request, and a 58.8 MB
- * (19 photos) and a 63.7 MB body each answered 413 Request Entity Too Large — the whole post lost.
+ * What a rich message cannot carry: a request body past ~32 MB (measured: a 19-photo, 33 MB body
+ * answered 413). A file does ride it, as a `tg-document` block of its own.
  */
 export const RICH_UPLOAD_BYTES = 40 * 1024 * 1024;
 
@@ -124,9 +124,14 @@ function richPlan(header: string, parts: string[], files: MediaFile[]): MessageP
   const sendable = files.filter((file) => !unsendable(file)).slice(0, 50);
   const media = sendable.map((file, index) => ({ id: `m${index}`, file: file.path, kind: file.kind }));
   const ref = (index: number, kind: MediaKind): string =>
-    kind === 'photo' ? `<img src="tg://photo?id=m${index}"/>` : kind === 'audio' ? `<audio src="tg://audio?id=m${index}"></audio>` : `<video src="tg://video?id=m${index}"></video>`;
+    kind === 'photo' ? `<img src="tg://photo?id=m${index}"/>`
+    : kind === 'audio' ? `<audio src="tg://audio?id=m${index}"></audio>`
+    : kind === 'document' ? `<tg-document src="tg://document?id=m${index}"></tg-document>`
+    : `<video src="tg://video?id=m${index}"></video>`;
   const indexed = sendable.map((file, index) => ({ file, index }));
-  const visual = indexed.filter((x) => x.file.kind !== 'audio');
+  // Only pictures and clips ride the slideshow; a file cannot (measured: it becomes its own block).
+  const visual = indexed.filter((x) => x.file.kind !== 'audio' && x.file.kind !== 'document');
+  const documents = indexed.filter((x) => x.file.kind === 'document');
   // Audio cannot ride in a slideshow (Telegram hoists it out), so it stands as its own block.
   const audio = indexed.filter((x) => x.file.kind === 'audio');
   const links = withVideoLinks('', files).trim();
@@ -135,6 +140,7 @@ function richPlan(header: string, parts: string[], files: MediaFile[]): MessageP
     return [
       header,
       visual.length > 0 ? `<tg-slideshow>${visual.map((x) => ref(x.index, x.file.kind)).join('')}</tg-slideshow>` : '',
+      ...documents.map((x) => ref(x.index, x.file.kind)),
       ...audio.map((x) => ref(x.index, x.file.kind)),
       // Two rules frame the quote, so the post reads as one block of content under the heading.
       body === '' ? '' : `<hr/>${body}<hr/>`,

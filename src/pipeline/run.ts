@@ -300,7 +300,7 @@ async function planForDelivery(deps: RunDeps, post: NonNullable<ReturnType<typeo
       // A social post links a clip it cannot send; an RSS post keeps the bytes ADR-012/022 cut a frame from.
       ...(platform === 'rss'
         ? { keepOversizedVideo: true }
-        : { ladderUrl: ladderFor(platform, post.url), poster: posterOf }),
+        : { ladderUrl: ladderFor(platform, post.url), poster: posterOf, keepPhotoPixels: true }),
     });
   } catch (err) {
     // Too large is a silent success path: the post ships as a link, not as a failure (ADR-012).
