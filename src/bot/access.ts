@@ -36,6 +36,12 @@ export async function deny(ctx: Context, db: Db, userId: number): Promise<void> 
   resetSession(userId);
   // A message update has no callback to answer; a tap must not keep its spinner running.
   if (ctx.callbackQuery !== undefined) await ctx.answerCallbackQuery().catch(() => {});
+  // An inline query has a strict expiry: answer with a button to the bot and record the request once.
+  if (ctx.inlineQuery !== undefined) {
+    await ctx.answerInlineQuery([], { cache_time: 0, button: { text: t('en', 'inline.open'), start_parameter: 'inline' } }).catch((err: unknown) => {
+      log('warn', 'inline_answer_failed', { cause: err instanceof Error ? err.message : String(err) });
+    });
+  }
   if (noticed.has(userId)) return;
   noticed.add(userId);
 

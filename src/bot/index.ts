@@ -12,6 +12,7 @@ import { trustedFetch, type Http } from '../platform/http.ts';
 import { safeFetch } from '../platform/ssrf.ts';
 import { TelegramSender } from '../telegram/api.ts';
 import { handleCallback, handleFreeText, handleReplyMenu, handleSourceLink, mainMenu, openScheduleFor, openSettingsFor, openSourcesFor, startDownload, verifyAndStoreChat } from './callbacks.ts';
+import { handleInlineQuery } from './inline.ts';
 import { handleKeywordInput, openFilterFor } from './keywords.ts';
 import { deny, gate, isAdmin } from './access.ts';
 import { handleAdminInput, openAdminPanel } from './admin.ts';
@@ -177,6 +178,7 @@ export function createBot({ cfg, db, apiRoot, http, media, thumbnail, telegraph 
   });
 
   bot.on('callback_query:data', (ctx) => handleCallback(ctx, deps));
+  bot.on('inline_query', (ctx) => handleInlineQuery(ctx, deps));
 
   bot.catch((err) => {
     const cause = err.error instanceof Error ? err.error.message : String(err.error);

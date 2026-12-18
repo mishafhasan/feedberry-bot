@@ -176,7 +176,7 @@ function withoutUrls(text: string, urls: string[]): string {
  */
 const PLAYER_LINE = /^\s*(?:🎬|🎞️)\s+(https?:\/\/\S+)\s*$/;
 
-function playerLines(parts: string[]): { parts: string[]; players: string[] } {
+export function playerLines(parts: string[]): { parts: string[]; players: string[] } {
   const players: string[] = [];
   const kept = parts.map((part) =>
     part

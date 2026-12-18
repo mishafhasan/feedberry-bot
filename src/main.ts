@@ -52,7 +52,7 @@ const worker = startWorker({
 });
 
 await bot.start({
-  allowed_updates: ['message', 'callback_query', 'my_chat_member'],
+  allowed_updates: ['message', 'callback_query', 'my_chat_member', 'inline_query'],
   drop_pending_updates: false,
   onStart: (me) => log('info', 'polling_started', { bot: me.username }),
 });
