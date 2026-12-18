@@ -64,14 +64,14 @@ test('rich: audio stands as its own block, never inside the slideshow', () => {
   assert.deepEqual(plan.media.map((m) => m.kind), ['audio', 'photo']);
 });
 
-test('rich: one file makes the album files, because Telegram refuses to mix a file with photos', () => {
+test('rich: fallback album preserves the individual media types', () => {
   const media = albumMedia([
     { path: 'small.jpg', kind: 'photo', size: 400 * 1024 },
     { path: 'big.jpg', kind: 'document', size: 4 * 1024 * 1024 },
     { path: 'clip.mp4', kind: 'video', size: 2 * 1024 * 1024 },
   ]);
 
-  assert.deepEqual(media.map((item) => item.kind), ['document', 'document', 'document'], 'a 400 "document can\'t be mixed" is not a delivery');
+  assert.deepEqual(media.map((item) => item.kind), ['photo', 'document', 'video']);
 });
 
 test('rich: every large picture gets its own document block after the slideshow, in order', () => {
@@ -170,6 +170,11 @@ test('rich: a body over 32,768 chars is clamped at a word boundary with an ellip
 test('rich: an RSS post keeps the classic layout, never rich', () => {
   const plan = renderPost(post('body'), 'photo', [photo()], { platform: 'rss', sourceTitle: 'My Blog' });
   assert.equal(plan.kind, 'photo');
+});
+
+test('RSS: a single image over the photo upload limit uses a document plan', () => {
+  const plan = renderPost(post('body'), 'photo', [{ path: 'large.jpg', kind: 'document', size: 11 * 1024 * 1024 }], { platform: 'rss' });
+  assert.equal(plan.kind, 'document');
 });
 
 test('rich: the whole post sits in the quote, so the client fold is the only preview', () => {

@@ -11,6 +11,21 @@ const photo = fileURLToPath(new URL('../fixtures/media/photo.jpg', import.meta.u
 const target = senderTarget(42);
 const senderFor = (apiRoot: string) => new TelegramSender(new Api('123:fake', { apiRoot }));
 
+test('album sends contiguous photo and document groups separately, preserving order and caption', async () => {
+  const api = await fakeBotApi();
+  try {
+    const items = (['photo', 'photo', 'document', 'photo', 'photo'] as const).map((kind) => ({ file: photo, kind }));
+    const ids = await senderFor(api.apiRoot).send({ kind: 'album', items, caption: 'caption' }, target);
+    assert.deepEqual(api.calls.map((call) => call.method), ['sendMediaGroup', 'sendDocument', 'sendMediaGroup']);
+    assert.equal(ids.length, 5);
+    assert.equal(api.calls[0]?.body.media[0].caption, 'caption');
+    assert.equal(api.calls[1]?.body.caption, undefined);
+    assert.equal(api.calls[2]?.body.media[0].caption, undefined);
+  } finally {
+    await api.close();
+  }
+});
+
 test('rich plan: one sendRichMessage, html + uploaded media refs, entity detection off', async () => {
   const api = await fakeBotApi();
   try {

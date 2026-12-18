@@ -68,6 +68,7 @@ export async function fakeBotApi(chats: Record<number, FakeChat> = {}, options: 
       case 'sendMessage':
       case 'editMessageText':
       case 'sendPhoto':
+      case 'sendDocument':
         return { message_id: ++messageId, date: 0, chat: { id: Number(body.chat_id), type: 'private' } };
       case 'sendRichMessage': {
         // The real API echoes the blocks it stored; the "Show more" edit needs their file_ids.

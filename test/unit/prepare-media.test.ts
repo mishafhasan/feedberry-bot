@@ -3,6 +3,7 @@
  * and X/YouTube step 1080 → 720 → 480 until one rung fits. Nothing here touches the network.
  */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,7 +12,7 @@ import { hasFFmpeg } from 'cobalt-engine';
 import type { MediaEngine, MediaItem } from '../../src/media/media-engine.ts';
 import { DOWNLOAD_BUDGET_MS, EXTRACT_BUDGET_MS, mediaSignal, prepareMedia, withPosters } from '../../src/pipeline/prepare-media.ts';
 import { Coded, E } from '../../src/platform/errors.ts';
-import { probeDimensions, telegramDownscales, telegramPhotoFits } from '../../src/media/video-probe.ts';
+import { probeDimensions, telegramPhotoFits } from '../../src/media/video-probe.ts';
 
 const MB = 1024 * 1024;
 const OVER = 51 * MB;
@@ -427,12 +428,7 @@ test('Telegram photo dimensions enforce the sum and aspect-ratio boundaries', ()
   }
 });
 
-test('stage 5: Telegram stores a photo at 2560 px, so a bigger picture is delivered as a file', () => {
-  assert.equal(telegramDownscales({ width: 2560, height: 1920 }), false, 'at the ceiling nothing is lost');
-  assert.equal(telegramDownscales({ width: 3024, height: 4032 }), true, 'a 3024x4032 original would arrive at 2560');
-});
-
-test('stage 5: a social post ships a photo Telegram would shrink as a document, pixels intact', { skip: !hasFFmpeg() }, async () => {
+test('stage 5: a small high-resolution social photo stays a photo', { skip: !hasFFmpeg() }, async () => {
   const dir = work();
   const engine: MediaEngine = {
     async resolve() { throw new Error('not used'); },
@@ -451,11 +447,41 @@ test('stage 5: a social post ships a photo Telegram would shrink as a document, 
     },
   };
   try {
-    const [big] = await prepareMedia(engine, [{ kind: 'photo', url: URL_1080, picker: false }], dir, { ...options(), keepPhotoPixels: true });
-    assert.equal(big?.kind, 'document', 'the 4.37 MB original survives only as a file');
+    const [big] = await prepareMedia(engine, [{ kind: 'photo', url: URL_1080, picker: false }], dir, options());
+    assert.equal(big?.kind, 'photo', 'resolution alone must not turn a small image into a file');
 
-    const [plain] = await prepareMedia(small, [{ kind: 'photo', url: URL_720, picker: false }], dir, { ...options(), keepPhotoPixels: true });
+    const [plain] = await prepareMedia(small, [{ kind: 'photo', url: URL_720, picker: false }], dir, options());
     assert.equal(plain?.kind, 'photo', 'a picture under the ceiling stays an inline photo');
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('stage 5: the multipart photo byte ceiling is inclusive on every platform', async () => {
+  const dir = work();
+  try {
+    for (const size of [10 * MB - 1, 10 * MB, 10 * MB + 1]) {
+      const { engine } = engineOf([{ quality: '1080', url: URL_1080, size, fileSize: size }]);
+      const [file] = await prepareMedia(engine, [{ kind: 'photo', url: URL_1080, picker: false }], dir, options());
+      assert.equal(file?.kind, size > 10 * MB ? 'document' : 'photo', `size ${size}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('stage 5: a small but too-wide real JPEG is repaired as a photo', { skip: !hasFFmpeg() }, async () => {
+  const dir = work();
+  try {
+    const path = join(dir, 'panorama.jpg');
+    // 125px is the minimum height at 2500px wide; chroma subsampling can round odd padding down.
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=2500x100', '-frames:v', '1', '-y', path]);
+    const engine: MediaEngine = { async resolve() { throw new Error('not used'); }, async download() { return path; } };
+    const [file] = await prepareMedia(engine, [{ kind: 'photo', url: URL_1080, picker: false }], dir, options());
+    assert.equal(file?.kind, 'photo');
+    assert.ok(file && file.size <= 10 * MB);
+    const dimensions = await probeDimensions(file.path);
+    assert.ok(dimensions && telegramPhotoFits(dimensions));
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
