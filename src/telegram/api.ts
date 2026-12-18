@@ -35,7 +35,7 @@ export class TelegramSender {
       case 'album':
         return this.sendAlbum(target, plan.items, plan.caption);
       case 'rich':
-        return this.sendRich(target, plan.html, plan.media);
+        return this.sendRich(target, plan.html, plan.media, plan.preservePlainLinks);
       case 'rich_more':
         return this.sendRichMore(target, plan);
       case 'thumbnail':
@@ -97,7 +97,7 @@ export class TelegramSender {
   }
 
   /** ADR-023: one rich message per post — the whole text rides inside, media uploaded by grammY. */
-  private async sendRich(target: Target, html: string, media: Array<{ id: string; file: string; kind: MediaKind }>): Promise<number[]> {
+  private async sendRich(target: Target, html: string, media: Array<{ id: string; file: string; kind: MediaKind }>, preservePlainLinks = false): Promise<number[]> {
     const rich: InputRichMessage = {
       html,
       // Source captions are full of bare URLs/@handles/#tags; only our own <a href> may become a link.
@@ -111,7 +111,7 @@ export class TelegramSender {
       // §8.2 rule 5: a post that cannot be parsed is resent as plain text, never dropped.
       if (!isCoded(err) || err.code !== E.TG_PARSE) throw err;
       log('warn', 'tg_parse_fallback', { chat: target.chatId });
-      return this.sendParts(target, plainText(html), false);
+      return this.sendParts(target, plainText(html, preservePlainLinks), false);
     }
   }
 
@@ -271,7 +271,11 @@ export class TelegramSender {
 export const senderTarget = (chatId: number): Target => ({ chatId, messageThreadId: null, isGroup: false });
 
 /** Text we built, minus its HTML: what goes out when Telegram cannot parse the original. */
-export function plainText(html: string): string {
+export function plainText(html: string, preserveLinks = false): string {
+  if (preserveLinks) {
+    html = html.replace(/<a href="(https?:\/\/[^"]+)">([\s\S]*?)<\/a>/gi, '$2 $1')
+      .replace(/<\/(?:h[1-6]|p|li|ul|footer)>|<hr\s*\/>/gi, '\n');
+  }
   return html.replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }
 
