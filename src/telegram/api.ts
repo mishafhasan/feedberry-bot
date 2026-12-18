@@ -1,5 +1,5 @@
 import { GrammyError, InputFile, type Api } from 'grammy';
-import type { InputMediaPhoto, InputRichMessage } from 'grammy/types';
+import type { InputMediaPhoto, InputRichMessage, Message } from 'grammy/types';
 import { log } from '../obs/log.ts';
 import { Coded, E, isCoded } from '../platform/errors.ts';
 import { chunk } from '../render/albums.ts';
@@ -14,6 +14,16 @@ export const CAPTION_LIMIT = 1024;
 const MESSAGE_LIMIT = 4096;
 const MAX_INLINE_WAIT_MS = 300_000;
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+export interface ScratchUpload {
+  path: string;
+  kind: MediaKind;
+}
+
+export interface UploadedScratch {
+  kind: MediaKind;
+  fileId: string;
+}
 
 /** The only place that talks to the Bot API for delivery (§9). Rate limited, 429-aware. */
 export class TelegramSender {
@@ -129,6 +139,91 @@ export class TelegramSender {
     if (media.length !== plan.media.length) log('warn', 'more_media_refs_missing', { want: plan.media.length, got: media.length });
     rememberMore(token, { html: plan.fullHtml, media });
     return [message.message_id];
+  }
+
+  /**
+   * Inline mode's file_id source: uploads each local file to a chat, captures the Bot API
+   * file_id and deletes the scratch message right away. Albums travel as one media group.
+   */
+  async uploadScratch(chatId: number, items: ScratchUpload[]): Promise<UploadedScratch[]> {
+    if (items.length === 0) return [];
+    const target = senderTarget(chatId);
+    if (!items.every((item) => item.kind === 'photo' || item.kind === 'video' || item.kind === 'document')) {
+      return this.uploadScratchSingles(target, items);
+    }
+
+    // Telegram refuses an album that mixes a file with photos or clips; make the whole album files.
+    const asDocuments = items.some((item) => item.kind === 'document');
+    const effective = items.map((item) => ({ ...item, kind: asDocuments ? ('document' as const) : item.kind }));
+    const uploaded: UploadedScratch[] = [];
+    for (const group of chunk(effective, 10)) {
+      const [only] = group;
+      if (group.length === 1 && only) {
+        const message = await this.sendScratchSingle(target, only);
+        await this.deleteScratch(chatId, [message.message_id]);
+        const fileId = fileIdOf(message, only.kind);
+        if (fileId === '') throw new Coded(E.TG_UNKNOWN, 'scratch upload returned no file_id');
+        uploaded.push({ kind: only.kind, fileId });
+        continue;
+      }
+
+      const sent: Message[] = [];
+      try {
+        // shortcut: grammY's typings take one media family per group; the API accepts documents beside photos.
+        const media = group.map((item) => ({ type: item.kind, media: new InputFile(item.path) }));
+        const messages = await this.run(target, group.length, () => this.api.sendMediaGroup(chatId, media as InputMediaPhoto[], { disable_notification: true }));
+        sent.push(...messages);
+        for (const [index, message] of messages.entries()) {
+          const item = group[index];
+          if (!item) continue;
+          const fileId = fileIdOf(message, item.kind);
+          if (fileId === '') throw new Coded(E.TG_UNKNOWN, 'scratch upload returned no file_id');
+          uploaded.push({ kind: item.kind, fileId });
+        }
+      } finally {
+        await this.deleteScratch(chatId, sent.map((message) => message.message_id));
+      }
+    }
+    return uploaded;
+  }
+
+  private async uploadScratchSingles(target: Target, items: ScratchUpload[]): Promise<UploadedScratch[]> {
+    const sent: Message[] = [];
+    const uploaded: UploadedScratch[] = [];
+    try {
+      for (const item of items) {
+        const message = await this.sendScratchSingle(target, item);
+        sent.push(message);
+        const fileId = fileIdOf(message, item.kind);
+        if (fileId === '') throw new Coded(E.TG_UNKNOWN, 'scratch upload returned no file_id');
+        uploaded.push({ kind: item.kind, fileId });
+      }
+      return uploaded;
+    } finally {
+      await this.deleteScratch(target.chatId, sent.map((message) => message.message_id));
+    }
+  }
+
+  private sendScratchSingle(target: Target, item: ScratchUpload): Promise<Message> {
+    const input = new InputFile(item.path);
+    const body = { disable_notification: true };
+    return this.run(target, 1, async () => {
+      if (item.kind === 'photo') return this.api.sendPhoto(target.chatId, input, body);
+      if (item.kind === 'video') return this.api.sendVideo(target.chatId, input, { ...body, supports_streaming: true });
+      if (item.kind === 'document') return this.api.sendDocument(target.chatId, input, body);
+      if (item.kind === 'animation') return this.api.sendAnimation(target.chatId, input, body);
+      return this.api.sendAudio(target.chatId, input, body);
+    });
+  }
+
+  private async deleteScratch(chatId: number, messageIds: number[]): Promise<void> {
+    await Promise.all(
+      messageIds.map((messageId) =>
+        this.api.deleteMessage(chatId, messageId).catch((err: unknown) => {
+          log('warn', 'inline_scratch_delete_failed', { chat: chatId, message: messageId, cause: err instanceof Error ? err.message : String(err) });
+        }),
+      ),
+    );
   }
 
   /** ADR-024: reveal the full body in place, keeping the slideshow by file_id. */
@@ -269,6 +364,15 @@ export class TelegramSender {
 
 /** Kept for callers that only have text (health notices, operator alerts). */
 export const senderTarget = (chatId: number): Target => ({ chatId, messageThreadId: null, isGroup: false });
+
+/** The file_id the Bot API stored for a scratch upload, read from the message it returned. */
+function fileIdOf(message: Message, kind: MediaKind): string {
+  if (kind === 'photo') return message.photo?.at(-1)?.file_id ?? '';
+  if (kind === 'video') return message.video?.file_id ?? '';
+  if (kind === 'document') return message.document?.file_id ?? '';
+  if (kind === 'animation') return message.animation?.file_id ?? '';
+  return message.audio?.file_id ?? '';
+}
 
 /** Text we built, minus its HTML: what goes out when Telegram cannot parse the original. */
 export function plainText(html: string): string {

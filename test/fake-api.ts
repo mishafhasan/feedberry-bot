@@ -25,11 +25,12 @@ export interface FakeApi {
 export const BOT_USER = { id: 999, is_bot: true, first_name: 'FeedBerry', username: 'feedberry_bot' };
 
 /** Fake Bot API: records calls, answers from fixtures, never touches the network. */
-export async function fakeBotApi(chats: Record<number, FakeChat> = {}, options: { fail429Once?: number; forbidChat?: number; failParseOnce?: boolean; failRichParts?: number[]; failRichError?: string } = {}): Promise<FakeApi> {
+export async function fakeBotApi(chats: Record<number, FakeChat> = {}, options: { fail429Once?: number; forbidChat?: number; failParseOnce?: boolean; failRichParts?: number[]; failRichError?: string; failMediaOnce?: boolean } = {}): Promise<FakeApi> {
   const calls: Call[] = [];
   let messageId = 100;
   let floodPending = options.fail429Once !== undefined;
   let parsePending = options.failParseOnce === true;
+  let mediaPending = options.failMediaOnce === true;
   const failRich = new Set(options.failRichParts ?? []);
   let richSends = 0;
 
@@ -51,6 +52,10 @@ export async function fakeBotApi(chats: Record<number, FakeChat> = {}, options: 
       // §12.3 fixture: the bot was removed from this chat.
       return { __error: 'Forbidden: bot was kicked from the channel', __status: 403 } as never;
     }
+    if (mediaPending && ['sendPhoto', 'sendVideo', 'sendDocument', 'sendAnimation', 'sendAudio', 'sendMediaGroup'].includes(method)) {
+      mediaPending = false;
+      return { __error: 'Bad Request: PHOTO_INVALID_DIMENSIONS' } as never;
+    }
     switch (method) {
       case 'getMe':
         return { ...BOT_USER, can_join_groups: true, can_read_all_group_messages: false, supports_inline_queries: false };
@@ -63,12 +68,20 @@ export async function fakeBotApi(chats: Record<number, FakeChat> = {}, options: 
         return entry ? entry.member : { __error: 'Bad Request: chat not found' };
       }
       case 'answerCallbackQuery':
+      case 'answerInlineQuery':
       case 'deleteMessage':
         return true;
       case 'sendMessage':
       case 'editMessageText':
-      case 'sendPhoto':
         return { message_id: ++messageId, date: 0, chat: { id: Number(body.chat_id), type: 'private' } };
+      case 'sendPhoto':
+      case 'sendVideo':
+      case 'sendDocument':
+      case 'sendAnimation':
+      case 'sendAudio': {
+        const id = ++messageId;
+        return { message_id: id, date: 0, chat: { id: Number(body.chat_id), type: 'private' }, ...mediaFields(method.slice(4).toLowerCase(), id) };
+      }
       case 'sendRichMessage': {
         // The real API echoes the blocks it stored; the "Show more" edit needs their file_ids.
         const media = Array.isArray(body.rich_message?.media) ? (body.rich_message.media as Array<{ id: string; media?: { type?: string } }>) : [];
@@ -81,9 +94,12 @@ export async function fakeBotApi(chats: Record<number, FakeChat> = {}, options: 
         return { message_id: ++messageId, date: 0, chat: { id: Number(body.chat_id), type: 'private' }, rich_message: { blocks } };
       }
       case 'sendMediaGroup': {
-        // The API answers with one Message per media item.
-        const count = Array.isArray(body.media) ? body.media.length : 1;
-        return Array.from({ length: count }, () => ({ message_id: ++messageId, date: 0, chat: { id: Number(body.chat_id), type: 'private' } }));
+        // The API answers with one Message per media item, each carrying its stored file_id.
+        const items = (Array.isArray(body.media) ? body.media : [{ type: 'photo' }]) as Array<{ type?: string }>;
+        return items.map((item) => {
+          const id = ++messageId;
+          return { message_id: id, date: 0, chat: { id: Number(body.chat_id), type: 'private' }, ...mediaFields(item?.type ?? 'photo', id) };
+        });
       }
       default:
         return true;
@@ -130,6 +146,16 @@ export async function fakeBotApi(chats: Record<number, FakeChat> = {}, options: 
         server.close(() => resolve());
       }),
   };
+}
+
+/** One uploaded media message's payload, shaped like the Bot API's echo. */
+function mediaFields(type: string, id: number): Record<string, unknown> {
+  const fileId = `fid-${type}-${id}`;
+  if (type === 'video') return { video: { file_id: fileId, width: 320, height: 240, duration: 1 } };
+  if (type === 'document') return { document: { file_id: fileId, file_name: 'file.bin' } };
+  if (type === 'animation') return { animation: { file_id: fileId, width: 320, height: 240, duration: 1 } };
+  if (type === 'audio') return { audio: { file_id: fileId, duration: 1 } };
+  return { photo: [{ file_id: fileId, width: 320, height: 240, file_size: 1 }] };
 }
 
 /** One received media block with a synthetic file_id, shaped like the API's echo. */
@@ -228,6 +254,19 @@ export function callbackUpdate(updateId: number, userId: number, data: string, c
         date: 0,
         chat: chatId === userId ? PRIVATE_CHAT(chatId) : { id: chatId, type: 'channel', title: 'Chat' },
       },
+    },
+  };
+}
+
+export function inlineQueryUpdate(updateId: number, userId: number, query: string, offset = ''): Update {
+  return {
+    update_id: updateId,
+    inline_query: {
+      id: `iq${updateId}`,
+      from: FROM(userId),
+      query,
+      offset,
+      chat_type: 'sender',
     },
   };
 }
