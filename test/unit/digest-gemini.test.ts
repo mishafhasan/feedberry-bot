@@ -4,6 +4,7 @@
  * ADR-038: quota is per project, so a rung is a model on one key — the same model is retried on the
  * next key before the ladder moves to another model.
  */
+import { nextPacificMidnight } from '../../src/digest/quota-clock.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { DigestConfig } from '../../src/config.ts';
@@ -82,12 +83,12 @@ test('a ledger that reports a spent rung skips it without a request', async () =
 });
 
 test('a per-day 429 blocks the rung until the day turns', async () => {
-  const { doFetch } = recorder(() => new Response(JSON.stringify({ error: { message: 'quota exceeded, 20 requests per day' } }), { status: 429 }));
+  const { doFetch } = recorder(() => new Response(JSON.stringify({ error: { details: [{ violations: [{ quotaId: 'GenerateRequestsPerDay' }] }] } }), { status: 429 }));
   const blocked: number[] = [];
   const ledger: Ledger = { spent: () => false, spend: () => undefined, block: (_model, _key, until) => blocked.push(until) };
   await assert.rejects(geminiClient(cfg(), doFetch, undefined, ledger).json({}, 'prompt', new AbortController().signal), /gemini 429/);
   assert.equal(blocked.length, 2, 'every rung that answered 429 is blocked, not only the first');
-  assert.equal(new Date(blocked[0] ?? 0).getUTCHours(), 0, 'a per-day 429 ends at the UTC midnight');
+  assert.equal(blocked[0], nextPacificMidnight(Date.now()));
 });
 
 test('a per-minute 429 blocks for about a minute, not for the day', async () => {
@@ -107,6 +108,12 @@ test('every rung spent throws a rate limit without a request', async () => {
   assert.deepEqual(models, [], 'no request is spent on a rung that cannot answer');
 });
 
+test('a provider safety refusal cannot walk the model ladder', async () => {
+  const { doFetch, models } = recorder(() => ok({ promptFeedback: { blockReason: 'SAFETY' } }));
+  await assert.rejects(geminiClient(cfg(), doFetch).text('prompt', new AbortController().signal), /safety refusal/);
+  assert.deepEqual(models, ['text-primary']);
+});
+
 test('a too-long payload ends the ladder at once and blocks no rung', async () => {
   const { doFetch, models } = recorder(() => new Response(JSON.stringify({ error: { message: 'input is too long' } }), { status: 400 }));
   const blocked: string[] = [];
@@ -124,7 +131,7 @@ test('an abort ends the ladder at once — no other model is called', async () =
     return ok(textReply('never'));
   });
   await assert.rejects(geminiClient(cfg(), doFetch).text('prompt', controller.signal), /aborted/);
-  assert.deepEqual(models, ['text-primary']);
+  assert.deepEqual(models, []);
 });
 
 test('the per-call cap is a model failure: the voice moves down the ladder', async () => {

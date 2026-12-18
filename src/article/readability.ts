@@ -34,8 +34,8 @@ const ALLOWED_TAGS = [
  * §5.6 article path: fetch through the §12.2 guard, Readability, sanitize, then the image-URL
  * fixes of formatbot1 (relative → absolute, drop sprites and non-http sources).
  */
-export async function extractArticle(http: Http, url: string): Promise<Article> {
-  const res = await http(url, { maxBytes: HTML_LIMIT });
+export async function extractArticle(http: Http, url: string, signal?: AbortSignal): Promise<Article> {
+  const res = await http(url, { maxBytes: HTML_LIMIT, ...(signal ? { signal } : {}) });
   if (res.status === 401 || res.status === 403) throw new Coded(E.COOKIE_REQUIRED, `page replied ${res.status}`);
   if (res.status >= 400) throw new Coded(E.FEED_DOWN, `page replied ${res.status}`);
 

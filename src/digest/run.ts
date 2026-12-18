@@ -1,10 +1,14 @@
+import { GeminiDeferred, inputTooLong } from './gemini.ts';
+import { askBatch } from './batch.ts';
 import { mkdir } from 'node:fs/promises';
+import { alerts } from '../obs/alerts.ts';
+import { acknowledgePart, completeParts, digestParts, readPart, stageParts, withoutMedia } from './outbox.ts';
 import { ownChat } from '../db/repos/chats.ts';
-import { commitDigestWindow, digestKeywordRules, digestPosts, digestSourceCount, digestSourceIds, digestTimezone, dropStaleWindow, getDigest, pinDigestWindow } from '../db/repos/digests.ts';
+import { digestKeywordRules, digestPosts, digestSourceCount, digestSourceIds, digestTimezone, dropStaleWindow, getDigest, pinDigestWindow } from '../db/repos/digests.ts';
 import { recordEvent } from '../db/repos/events.ts';
 import { getSource } from '../db/repos/sources.ts';
 import { log } from '../obs/log.ts';
-import { Coded, E } from '../platform/errors.ts';
+import { Coded, E, isCoded } from '../platform/errors.ts';
 import { cleanupWorkDir, workDirFor } from '../pipeline/cleanup.ts';
 import { effectiveKeywords, passesFilter } from '../pipeline/keyword-filter.ts';
 import { mediaSignal } from '../pipeline/prepare-media.ts';
@@ -12,10 +16,10 @@ import { runFetchSource, type RunDeps } from '../pipeline/run.ts';
 import { payloadOf, type MessagePlan } from '../render/message-plan.ts';
 import { targetOf } from '../telegram/target.ts';
 import { audioOverview } from './audio.ts';
-import { digestGemini } from './quota.ts';
+import { digestGemini, withinDigest, withinGeminiUnit } from './quota.ts';
 import { overBudget, partSize, renderDigest } from './render.ts';
 import { writeScript } from './script.ts';
-import { publishPage, summarisePost, clamp, MAX_HEADLINE, MAX_SOURCE_TITLE, type DigestLang } from './summarise.ts';
+import { publishPage, summarisePost, prepareDigestStory, finishDigestStory, cacheDigestStory, type SummariseDeps, clamp, MAX_HEADLINE, MAX_SOURCE_TITLE, type DigestLang } from './summarise.ts';
 
 /**
  * ADR-029: one digest run. The job ends before the queue's stale-lock window, so the same digest can
@@ -31,7 +35,7 @@ const SUMMARY_CONCURRENCY = 3;
  * the window is then pinned, and the same pin is reused by every retry, so a retry sees the posts the
  * first attempt saw. The window is committed only after the last part is on Telegram.
  */
-export async function runDigest(deps: RunDeps, digestId: number, now = Date.now()): Promise<void> {
+export async function runDigest(deps: RunDeps, digestId: number, now = Date.now(), jobId?: number): Promise<void> {
   const cfg = deps.cfg.digest;
   const digest = getDigest(deps.db, digestId);
   if (cfg === undefined || digest === undefined || digest.enabled !== 1) return;
@@ -39,9 +43,14 @@ export async function runDigest(deps: RunDeps, digestId: number, now = Date.now(
   if (chat === undefined) return;
 
   const gemini = deps.gemini ?? digestGemini(cfg, deps.db);
-  const lang: DigestLang = digest.lang === 'ta' ? 'ta' : 'en';
-  const tz = digestTimezone(deps.db, digestId);
-  const signal = mediaSignal(DIGEST_BUDGET_MS);
+  let lang: DigestLang = digest.lang === 'ta' ? 'ta' : 'en';
+  let tz = digestTimezone(deps.db, digestId);
+  const startedAt = Date.now();
+  const target = targetOf(chat.tg_chat_id, chat.message_thread_id, chat.type);
+  if (digest.window_end !== null && digest.window_end >= now - DIGEST_WINDOW_MS && digestParts(deps.db, digestId, digest.window_end).length > 0) {
+    await sendParts(deps, digestId, digest.window_end, target, jobId);
+    return;
+  }
   const dir = workDirFor(`digest-${digestId}-${process.pid}`);
 
   try {
@@ -52,9 +61,11 @@ export async function runDigest(deps: RunDeps, digestId: number, now = Date.now(
     const pinned = getDigest(deps.db, digestId)?.window_end ?? null;
     // A post published minutes before the digest belongs to it: one last check per source.
     if (pinned === null) {
+      const refresh = mediaSignal(90_000);
       for (const sourceId of digestSourceIds(deps.db, digestId)) {
+        if (refresh.aborted) break;
         try {
-          await runFetchSource(deps, sourceId, now);
+          await runFetchSource(deps, sourceId, now, { signal: refresh, fetchOnly: true });
         } catch (err) {
           // A dead feed is a failed check, not a failed digest; the window still closes.
           log('warn', 'digest_fetch_failed', { source: sourceId, cause: message(err) });
@@ -64,7 +75,16 @@ export async function runDigest(deps: RunDeps, digestId: number, now = Date.now(
 
     // +1 ms: the pre-check records its new posts with first_seen_at === now, and the window's upper
     // bound is strict, so pinning at `now` would push every one of them into tomorrow's digest.
+    const current = getDigest(deps.db, digestId);
+    if (current?.enabled !== 1 || current.chat_id !== digest.chat_id || current.window_end !== pinned ||
+        current.next_run_at !== digest.next_run_at) return;
     const windowEnd = pinDigestWindow(deps.db, digestId, now + 1);
+    deps.db.prepare(`INSERT INTO digest_run_budget(digest_id, window_end, deadline) VALUES (?, ?, ?)
+      ON CONFLICT DO NOTHING`).run(digestId, windowEnd, startedAt + DIGEST_BUDGET_MS - 120_000);
+    const { deadline, snapshot } = deps.db.prepare('SELECT deadline, snapshot FROM digest_run_budget WHERE digest_id = ? AND window_end = ?')
+      .get(digestId, windowEnd) as { deadline: number; snapshot: string | null };
+    const run = { id: digestId, window: windowEnd, deadline, limit: cfg.requestLimit ?? 32 };
+    const signal = deadline <= Date.now() ? AbortSignal.abort() : mediaSignal(deadline - Date.now());
     const from = Math.max(digest.last_window_end ?? 0, windowEnd - DIGEST_WINDOW_MS);
     // ADR-020: a digest covers the same posts the subscription filter allows, before the cap spends
     // a summary slot. Two subscriptions on one source are an OR: any selected rule that passes wins.
@@ -72,11 +92,19 @@ export async function runDigest(deps: RunDeps, digestId: number, now = Date.now(
     for (const rule of digestKeywordRules(deps.db, digestId)) {
       rulesBySource.set(rule.source_id, [...(rulesBySource.get(rule.source_id) ?? []), effectiveKeywords(rule.keywords, rule.default_keywords)]);
     }
-    const posts = digestPosts(deps.db, digestId, from, windowEnd).filter((post) =>
+    const selectPosts = () => digestPosts(deps.db, digestId, from, windowEnd).filter((post) =>
       (rulesBySource.get(post.source_id) ?? [[]]).some((keywords) => passesFilter(payloadOf(post.payload_json), keywords)),
     );
-    const summarised = posts.slice(0, cfg.maxPosts);
-    const overflow = posts.slice(cfg.maxPosts);
+    const pinnedStories = snapshot === null
+      ? { posts: selectPosts(), lang, tz, cap: cfg.maxPosts, sourceCount: digestSourceCount(deps.db, digestId) }
+      : JSON.parse(snapshot) as { posts: ReturnType<typeof digestPosts>; lang: DigestLang; tz: string; cap: number; sourceCount: number };
+    if (snapshot === null) deps.db.prepare('UPDATE digest_run_budget SET snapshot = ? WHERE digest_id = ? AND window_end = ?')
+      .run(JSON.stringify(pinnedStories), digestId, windowEnd);
+    const { posts, cap, sourceCount } = pinnedStories;
+    lang = pinnedStories.lang;
+    tz = pinnedStories.tz;
+    const summarised = posts.slice(0, cap);
+    const overflow = posts.slice(cap);
     const titles = new Map<number, string | null>();
     const titleOf = (sourceId: number): string | null => {
       if (!titles.has(sourceId)) titles.set(sourceId, getSource(deps.db, sourceId)?.title ?? null);
@@ -86,21 +114,27 @@ export async function runDigest(deps: RunDeps, digestId: number, now = Date.now(
       return title === null ? null : clamp(title, MAX_SOURCE_TITLE);
     };
 
-    const items = await mapLimit(summarised, SUMMARY_CONCURRENCY, (post) =>
-      summarisePost({ db: deps.db, http: deps.http, media: deps.media, telegraph: deps.telegraph, gemini, maxMb: deps.cfg.limits.maxDownloadMb }, post, lang, dir, signal, titleOf(post.source_id)),
-    );
-    // Every story falling back means Gemini itself is down: leave the window pinned and retry later.
-    if (items.length > 0 && items.every((item) => item.fellBack)) throw new Coded(E.FEED_DOWN, 'every digest summary failed');
-    // Over the job budget: retry on the pinned window instead of shipping a half-planned digest.
-    if (signal.aborted) throw new Coded(E.FEED_DOWN, 'digest over budget');
-
-    const date = dateLabel(windowEnd, tz, 'en');
+    const storyDeps = { db: deps.db, http: deps.http, media: deps.media, telegraph: deps.telegraph, gemini, maxMb: deps.cfg.limits.maxDownloadMb };
+    const batchSize = cfg.batchSize ?? 1;
+    const items = await withinDigest(run, async () => {
+      if (batchSize <= 1) {
+        return mapLimit(summarised, gemini.scheduled ? 1 : SUMMARY_CONCURRENCY, (post) => summarisePost(storyDeps, post, lang, dir, signal, titleOf(post.source_id)));
+      }
+      const items: Awaited<ReturnType<typeof summarisePost>>[] = [];
+      for (let start = 0; start < summarised.length; start += batchSize) {
+        const stories = await mapLimit(summarised.slice(start, start + batchSize), SUMMARY_CONCURRENCY,
+          (post) => prepareDigestStory(storyDeps, post, lang, signal, titleOf(post.source_id)));
+        items.push(...await summarisePreparedBatch(storyDeps, stories, lang, dir, signal));
+      }
+      return items;
+    });
+        const date = dateLabel(windowEnd, tz, 'en');
     const built =
       posts.length === 0
-        ? { plans: renderDigest({ lang, date, tz, sourceCount: digestSourceCount(deps.db, digestId), items: [], extra: [], postCount: 0, audio: null }), audioSec: 0 }
-        : await plansFor(deps, { lang, date, tz, digestId, items, overflow, postCount: posts.length, dir, signal, gemini });
+        ? { plans: renderDigest({ lang, date, tz, sourceCount, items: [], extra: [], postCount: 0, audio: null }), audioSec: 0 }
+        : await withinDigest(run, () => plansFor(deps, { lang, date, tz, digestId, sourceCount, items, overflow, postCount: posts.length, dir, signal, gemini }));
 
-    const target = targetOf(chat.tg_chat_id, chat.message_thread_id, chat.type);
+
     // A part Telegram would refuse costs its own stories, and one refusal used to cost every part
     // after it. Send none of them instead: the pin stays, and the retry on the same window delivers
     // the whole digest rather than a copy the reader can never complete (ADR-035).
@@ -112,41 +146,109 @@ export async function runDigest(deps: RunDeps, digestId: number, now = Date.now(
       throw new Coded(E.TOO_LARGE, 'digest part over budget');
     }
 
-    // Every part is attempted: one refused part must not cost the stories after it. A failure is
-    // logged with the size that was refused, so the live threshold can be read instead of guessed.
-    const failed: number[] = [];
-    let firstFailure: unknown;
-    for (const [index, plan] of built.plans.entries()) {
-      try {
-        await deps.sender.send(plan, target);
-      } catch (err) {
-        failed.push(index + 1);
-        firstFailure ??= err;
-        log('error', 'digest_part_failed', { digest: digestId, part: index + 1, parts: built.plans.length, ...partSize(plan.kind === 'rich' ? plan.html : ''), cause: message(err) });
-      }
-    }
-    log('info', 'digest_parts_sent', { digest: digestId, planned: built.plans.length, sent: built.plans.length - failed.length, failed });
-    // The stored links live as long as the post row (retention prunes posts): a retry, the other
-    // language or another user on the same source reads them instead of writing the page again.
-    // The window is committed only when every part is on Telegram, so a missing one comes back on the
-    // retry instead of staying missing.
-    // shortcut: a failed part resends the whole digest on the retry; add a per-part ledger if the
-    // duplicates that costs ever matter.
-    if (failed.length > 0) throw firstFailure;
-    commitDigestWindow(deps.db, digestId, windowEnd);
+    const owner = getDigest(deps.db, digestId);
+    if (owner?.enabled !== 1 || owner.window_end !== windowEnd) return;
+    await stageParts(deps.db, deps.db.location() ?? deps.cfg.dbPath, digestId, windowEnd, built.plans);
+    if (!await sendParts(deps, digestId, windowEnd, target, jobId)) return;
 
     log('info', 'digest_sent', {
       digest: digestId,
       posts: posts.length,
       parts: built.plans.length,
+      summaries: items.filter((item) => !item.fellBack).length,
+      originals: items.filter((item) => item.fellBack).length,
+      overflow: overflow.length,
       images: built.plans.reduce((sum, plan) => sum + (plan.kind === 'rich' ? plan.media.filter((entry) => entry.kind === 'photo').length : 0), 0),
       audioSec: built.audioSec,
     });
+    const originals = items.filter((item) => item.fellBack).length;
+    if (originals > 0) {
+      recordEvent(deps.db, { level: 'warn', code: 'digest_degraded', chatId: chat.id, detail: String(originals), at: now });
+      if (deps.notifier && cfg.aiEnabled !== false) await alerts.digestDegraded(deps.db, deps.notifier, chat.id, originals, now).catch(() => false);
+    }
     recordEvent(deps.db, { level: 'info', code: 'digest_sent', chatId: chat.id, detail: `${posts.length} posts, ${built.plans.length} parts`, at: now });
   } finally {
     // Stage 9: every path deletes the work files, images and PCM included.
-    await cleanupWorkDir(dir);
+    await cleanupWorkDir(dir).catch(() => log('warn', 'digest_temp_cleanup_failed', { digest: digestId }));
   }
+}
+
+async function summarisePreparedBatch(
+  deps: SummariseDeps,
+  stories: Awaited<ReturnType<typeof prepareDigestStory>>[],
+  lang: DigestLang,
+  dir: string,
+  signal: AbortSignal,
+  unit = 'batch:' + stories.map((story) => story.post.id).join(','),
+): Promise<Awaited<ReturnType<typeof summarisePost>>[]> {
+  const byId = new Map(stories.map((story) => [String(story.post.id), story]));
+  for (const repair of [false, true]) {
+    const entries = [...byId].flatMap(([id, story]) => story.cached ? [] : [{ id, title: story.title, text: story.text }]);
+    if (entries.length === 0 || signal.aborted) break;
+    try {
+      const summaries = await withinGeminiUnit(repair ? unit + ':repair' : unit,
+        () => askBatch(deps.gemini, entries, lang, signal, repair), repair ? 1 : 3);
+      for (const [id, summary] of summaries) {
+        const story = byId.get(id);
+        if (!story) continue;
+        cacheDigestStory(deps, story, lang, summary);
+        story.cached = summary;
+      }
+    } catch (error) {
+      if (error instanceof GeminiDeferred) throw error;
+      if (inputTooLong(error) && !repair && stories.length > 1) {
+        const mid = Math.ceil(stories.length / 2);
+        const first = await summarisePreparedBatch(deps, stories.slice(0, mid), lang, dir, signal, unit);
+        const rest = await summarisePreparedBatch(deps, stories.slice(mid), lang, dir, signal, unit);
+        return [...first, ...rest];
+      }
+      log('warn', 'digest_batch_failed', { count: entries.length, repair });
+      break;
+    }
+  }
+  return mapLimit(stories, SUMMARY_CONCURRENCY, (story) => finishDigestStory(deps, story, lang, dir, signal, story.cached));
+}
+
+async function sendParts(deps: RunDeps, id: number, window: number, target: ReturnType<typeof targetOf>, jobId?: number): Promise<boolean> {
+  let failure: unknown;
+  let failed = false;
+  const parts = digestParts(deps.db, id, window);
+  for (const part of parts) {
+    if (part.message_ids !== null) continue;
+    const owner = getDigest(deps.db, id);
+    if (owner?.enabled !== 1 || owner.window_end !== window) return false;
+    if (part.sending_at !== null) log('warn', 'digest_part_ack_uncertain', { digest: id, part: part.part });
+    const plan = await readPart(part);
+    const fresh = getDigest(deps.db, id);
+    if (fresh?.enabled !== 1 || fresh.window_end !== window) return false;
+    deps.db.prepare('UPDATE digest_parts SET plan = ?, sending_at = ? WHERE digest_id = ? AND window_end = ? AND part = ?')
+      .run(JSON.stringify(plan), Date.now(), id, window, part.part);
+    try {
+      let ids: number[];
+      try {
+        ids = await deps.sender.send(plan, target);
+      } catch (error) {
+        if (plan.kind !== 'rich' || !plan.media.length || !isCoded(error) || error.code !== E.TOO_LARGE ||
+            !/PHOTO_INVALID_DIMENSIONS|MEDIA_INVALID|ATTACHMENT/i.test(error.message)) throw error;
+        const fallback = withoutMedia(plan);
+        deps.db.prepare('UPDATE digest_parts SET plan = ? WHERE digest_id = ? AND window_end = ? AND part = ?')
+          .run(JSON.stringify(fallback), id, window, part.part);
+        ids = await deps.sender.send(fallback, target);
+      }
+      acknowledgePart(deps.db, id, window, part.part, ids);
+    } catch (error) {
+      failed = true;
+      failure ??= error;
+      log('error', 'digest_part_failed', {
+        digest: id, part: part.part, parts: parts.length,
+        ...partSize(plan.kind === 'rich' ? plan.html : ''), cause: message(error),
+      });
+    }
+  }
+  const pending = digestParts(deps.db, id, window).filter((part) => part.message_ids === null);
+  log('info', 'digest_parts_sent', { digest: id, planned: parts.length, sent: parts.length - pending.length, failed: pending.map((part) => part.part) });
+  if (failed) throw failure;
+  return completeParts(deps.db, deps.db.location() ?? deps.cfg.dbPath, id, window, jobId);
 }
 
 /** Script → audio → render. A failed script or voice costs the player, never the digest. */
@@ -157,6 +259,7 @@ async function plansFor(
     date: string;
     tz: string;
     digestId: number;
+    sourceCount: number;
     items: Awaited<ReturnType<typeof summarisePost>>[];
     overflow: ReturnType<typeof digestPosts>;
     postCount: number;
@@ -167,6 +270,8 @@ async function plansFor(
 ): Promise<{ plans: MessagePlan[]; audioSec: number }> {
   let audio: { file: string; seconds: number } | null = null;
   try {
+    if (deps.cfg.digest?.audioEnabled === false || input.signal.aborted || !input.items.some((item) => !item.fellBack)) throw new Error('audio unavailable');
+    if (input.gemini.canSpeak?.(Math.min(5_000, input.items.length * (input.lang === 'ta' ? 600 : 260))) === false) throw new Error('no TTS capacity');
     const script = await writeScript(input.gemini, { lang: input.lang, date: input.date, items: input.items }, input.signal);
     audio = await audioOverview(input.gemini, script, input.dir, `FeedBerry Daily Digest · ${input.date}`, input.signal, deps.encodeAudio);
   } catch (err) {
@@ -186,7 +291,7 @@ async function plansFor(
     lang: input.lang,
     date: input.date,
     tz: input.tz,
-    sourceCount: digestSourceCount(deps.db, input.digestId),
+    sourceCount: input.sourceCount,
     items: input.items,
     extra,
     postCount: input.postCount,

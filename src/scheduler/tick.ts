@@ -43,7 +43,12 @@ function tickDigests(db: Db, now: number): number {
       advanceDigest(db, row.id, digestSlot(now, row.tz, row.hour));
       if (late) return false;
       if (!enqueue(db, { kind: 'digest', targetId: row.id, priority: PRIORITY.scheduled, runAfter: now })) return false;
-      clearDigestWindow(db, row.id);
+      const retained = db.prepare(`SELECT 1 FROM digests d
+        WHERE d.id = ? AND d.window_end >= ? AND (
+          EXISTS (SELECT 1 FROM digest_parts p WHERE p.digest_id = d.id AND p.window_end = d.window_end)
+          OR EXISTS (SELECT 1 FROM digest_run_budget r WHERE r.digest_id = d.id AND r.window_end = d.window_end)
+        )`).get(row.id, now - 86_400_000);
+      if (!retained) clearDigestWindow(db, row.id);
       return true;
     });
     if (scheduled) {

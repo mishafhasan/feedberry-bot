@@ -1,3 +1,4 @@
+import { geminiRoutes, type GeminiRoute } from './digest/routes.ts';
 /**
  * Config from env. Limits are config, never hard-coded (ARCHITECTURE §6).
  * Pure function so tests can pass their own env.
@@ -75,6 +76,11 @@ export interface DigestConfig {
    * daily budget for the same model (ADR-038).
    */
   apiKeys: string[];
+  routes?: GeminiRoute[];
+  aiEnabled?: boolean;
+  audioEnabled?: boolean;
+  requestLimit?: number;
+  batchSize?: number;
   textModel: string;
   ttsModel: string;
   /** Tried after the primary when a model answers 429/5xx; the primary always goes first. */
@@ -95,7 +101,8 @@ export function parseConfig(env: NodeJS.ProcessEnv): Config {
   const twitterAuthToken = (env.TWITTER_AUTH_TOKEN ?? '').trim() || undefined;
   const instagramCookie = (env.INSTAGRAM_COOKIE ?? '').trim() || undefined;
   const geminiApiKey = (env.GEMINI_API_KEY ?? '').trim();
-  const geminiApiKeys = keyList(geminiApiKey, env.GEMINI_API_KEYS);
+  const routes = geminiRoutes(env);
+  const geminiApiKeys = routes === undefined ? keyList(geminiApiKey, env.GEMINI_API_KEYS) : [...new Set(routes.map((route) => route.key))];
 
   const rsshubBase = (env.RSSHUB_BASE ?? '').trim().replace(/\/+$/, '');
   if (!rsshubBase) throw new Error('RSSHUB_BASE is missing. Set it to your self-hosted RSSHub, e.g. http://rsshub:1200.');
@@ -128,10 +135,15 @@ export function parseConfig(env: NodeJS.ProcessEnv): Config {
     // Model ids rotate, so both are config; the key's presence is the feature switch (ADR-029).
     // Quotas are per model on the free tier, so each role carries a ladder of fallbacks; the order is
     // the free-tier table's, latest to oldest (ADR-033).
-    digest: geminiApiKeys.length === 0
+    digest: geminiApiKeys.length === 0 && routes === undefined
       ? undefined
       : {
           apiKeys: geminiApiKeys,
+          ...(routes === undefined ? {} : { routes }),
+          aiEnabled: env.DIGEST_AI_ENABLED === undefined || flag(env.DIGEST_AI_ENABLED),
+          audioEnabled: env.DIGEST_AUDIO_ENABLED === undefined || flag(env.DIGEST_AUDIO_ENABLED),
+          batchSize: Math.min(5, int(env.DIGEST_BATCH_SIZE, 1, 'DIGEST_BATCH_SIZE')),
+          requestLimit: int(env.DIGEST_REQUEST_LIMIT, 32, 'DIGEST_REQUEST_LIMIT'),
           textModel: (env.GEMINI_TEXT_MODEL ?? '').trim() || 'gemini-4-hydrogen',
           ttsModel: (env.GEMINI_TTS_MODEL ?? '').trim() || 'gemini-3.8-flash-tts',
           textFallbacks: modelList(env.GEMINI_TEXT_FALLBACKS, ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3-flash-preview', 'gemini-2.5-flash-lite', 'gemini-2.5-flash']),

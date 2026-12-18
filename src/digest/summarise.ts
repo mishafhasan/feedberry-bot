@@ -1,3 +1,4 @@
+import { withinGeminiUnit } from './quota.ts';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Db } from '../db/index.ts';
@@ -13,8 +14,8 @@ import { ARTICLE_MIN_CHARS } from '../pipeline/article-plan.ts';
 import { prepareMedia } from '../pipeline/prepare-media.ts';
 import { bodyParts } from '../pipeline/render-post.ts';
 import { payloadOf } from '../render/message-plan.ts';
-import type { Gemini } from './gemini.ts';
-import { LANGUAGE_REASKS, LANGUAGE_RETRY, languageRule, offLanguage } from './lang.ts';
+import { GeminiDeferred, type Gemini } from './gemini.ts';
+import { LANGUAGE_RETRY, languageRule, offLanguage } from './lang.ts';
 
 /** The digest writes in one of two languages (ADR-029); every other UI language is not a digest language. */
 export type DigestLang = 'en' | 'ta';
@@ -34,6 +35,7 @@ export interface DigestItem {
   url: string | null;
   publishedAt: number | null;
   sourceTitle: string | null;
+  fellBack?: boolean;
 }
 
 export interface SummarisedItem extends DigestItem {
@@ -72,9 +74,9 @@ const MAX_POINTS = 6;
  * ADR-033: each summary leaves the script's three slots free on every rung it uses — one call plus its
  * two language re-asks — so a busy day costs the voice its rung last.
  */
-export const SUMMARY_RESERVE = 1 + LANGUAGE_REASKS;
+export const SUMMARY_RESERVE = 1;
 
-interface Summary {
+export interface Summary {
   headline: string;
   description: string;
   key_points: string[];
@@ -90,70 +92,55 @@ export const SUMMARY_SCHEMA = {
   },
 } as const;
 
-/**
- * One post → one digest item (ADR-029). The page is read once through the Telegraph path the post
- * already uses; a cached summary costs no Gemini call, and a failed one falls back to the feed's
- * own words instead of losing the story.
- */
 export async function summarisePost(deps: SummariseDeps, post: PostRow, lang: DigestLang, dir: string, signal: AbortSignal, sourceTitle: string | null): Promise<SummarisedItem> {
-  const payload = payloadOf(post.payload_json);
-  const feedText = bodyParts(post).join('\n\n').trim();
+  const prepared = await prepareDigestStory(deps, post, lang, signal, sourceTitle);
+  const summary = prepared.cached ?? (signal.aborted ? null : await askSummary(deps.gemini, lang, prepared.title, prepared.text, signal, post.id));
+  return finishDigestStory(deps, prepared, lang, dir, signal, summary);
+}
+
+export interface PreparedStory {
+  post: PostRow;
+  sourceTitle: string | null;
+  title: string;
+  text: string;
+  article: Article | null;
+  cached: Summary | null;
+  link: string | null;
+}
+
+export async function prepareDigestStory(deps: SummariseDeps, post: PostRow, lang: DigestLang, signal: AbortSignal, sourceTitle: string | null): Promise<PreparedStory> {
   const cached = getSummary(deps.db, post.id, lang);
-
-  // The Instant View page is static and readable; the post itself is the fallback (ADR-029). A cached
-  // summary still reads the page: a retry must ship the same pictures, not a text-only digest.
-  const article = (await articleOf(deps.http, post.telegraph_url)) ?? (await articleOf(deps.http, post.url));
-  const text = clamp(article === null ? feedText : textOf(article.html), MAX_ARTICLE_CHARS);
-  const stored = cached?.telegraph_url ?? post.telegraph_url ?? null;
-  let telegraphUrl = stored;
-  // A page written here is the post's page from now on: a retry, the other language or another digest
-  // reads it instead of writing it again. The page is not fetched back — `article` is what was written.
-  if (telegraphUrl === null && article !== null) {
-    telegraphUrl = await pageLink(deps.telegraph, article);
-  }
-  // A summary row can be older than the post column (the page was cached before v7 carried it): mirror
-  // it down so delivery and every later digest reuse it too. Only a null row is written.
-  if (telegraphUrl !== null && post.telegraph_url === null) setPostTelegraphUrl(deps.db, post.id, telegraphUrl);
-  const images = await pictures(deps, post, article, dir, signal);
-
-  const summary = cached === undefined ? await askSummary(deps.gemini, lang, article?.title || payload.title, text, signal) : parseSummary(cached.json);
-  let headline: string;
-  let description: string;
-  let points: string[];
-  if (summary === null) {
-    // The digest still ships: a headline and the feed's opening beat a missing story.
-    headline = clamp(article?.title || payload.title || post.url || 'Post', MAX_HEADLINE);
-    // The headline already carries the title, so the description starts at the feed's own words.
-    description = clamp(payload.summary?.trim() || feedText, 300);
-    points = [];
-    log('warn', 'digest_item_fallback', { post: post.id });
-  } else {
-    headline = summary.headline;
-    description = summary.description;
-    points = summary.key_points;
-    if (cached === undefined || (cached.telegraph_url === null && telegraphUrl !== null)) putSummary(deps.db, post.id, lang, JSON.stringify(summary), telegraphUrl, Date.now());
-  }
-
+  const article = signal.aborted ? null
+    : (await articleOf(deps.http, post.telegraph_url, signal)) ?? (await articleOf(deps.http, post.url, signal));
   return {
-    postId: post.id,
-    headline,
-    originalTitle: clamp(article?.title || payload.title || '', MAX_ORIGINAL_TITLE) || null,
-    description,
-    points,
-    images,
-    link: telegraphUrl ?? post.url,
-    url: post.url,
-    publishedAt: post.published_at,
-    sourceTitle,
-    fellBack: summary === null,
+    post, sourceTitle, article, cached: validatedCache(cached?.json, lang),
+    title: article?.title || payloadOf(post.payload_json).title,
+    text: clamp(article === null ? bodyParts(post).join('\n\n').trim() : textOf(article.html), MAX_ARTICLE_CHARS),
+    link: cached?.telegraph_url ?? post.telegraph_url,
   };
 }
 
+export function cacheDigestStory(deps: SummariseDeps, story: PreparedStory, lang: DigestLang, summary: Summary): void {
+  putSummary(deps.db, story.post.id, lang, JSON.stringify(summary), story.link, Date.now());
+}
+
+export async function finishDigestStory(deps: SummariseDeps, story: PreparedStory, lang: DigestLang, dir: string, signal: AbortSignal, summary: Summary | null): Promise<SummarisedItem> {
+  const { post, sourceTitle, title, article } = story;
+  if (summary && !story.cached) cacheDigestStory(deps, story, lang, summary);
+  if (signal.aborted) return originalItem(post, sourceTitle, summary);
+  const link = story.link ?? (article === null ? null : await pageLink(deps.telegraph, article, signal));
+  if (link !== null && post.telegraph_url === null) setPostTelegraphUrl(deps.db, post.id, link);
+  if (summary && link !== getSummary(deps.db, post.id, lang)?.telegraph_url) putSummary(deps.db, post.id, lang, JSON.stringify(summary), link, Date.now());
+  const images = signal.aborted ? [] : await pictures(deps, post, article, dir, signal);
+  if (!summary) log('warn', 'digest_item_fallback', { post: post.id });
+  const original = originalItem(post, sourceTitle, summary);
+  return { ...original, originalTitle: clamp(title, MAX_ORIGINAL_TITLE) || null, images, link: summary ? link ?? post.url : post.url };
+}
 /** The readable page, or null when there is no URL, the page is thin, or the fetch fails. */
-async function articleOf(http: Http, url: string | null): Promise<Article | null> {
-  if (url === null) return null;
+async function articleOf(http: Http, url: string | null, signal?: AbortSignal): Promise<Article | null> {
+  if (url === null || signal?.aborted) return null;
   try {
-    const article = await extractArticle(http, url);
+    const article = await extractArticle(http, url, signal);
     return article.textLength >= ARTICLE_MIN_CHARS ? article : null;
   } catch (err) {
     log('warn', 'digest_extract_failed', { url, cause: message(err) });
@@ -165,9 +152,9 @@ async function articleOf(http: Http, url: string | null): Promise<Article | null
 export async function publishPage(deps: Pick<SummariseDeps, 'db' | 'http' | 'telegraph'>, post: PostRow, signal: AbortSignal): Promise<string | null> {
   if (post.telegraph_url !== null) return post.telegraph_url;
   if (signal.aborted) return null;
-  const article = await articleOf(deps.http, post.url);
+  const article = await articleOf(deps.http, post.url, signal);
   if (article === null) return null;
-  const page = await pageLink(deps.telegraph, article);
+  const page = await pageLink(deps.telegraph, article, signal);
   if (page !== null) {
     setPostTelegraphUrl(deps.db, post.id, page);
     log('info', 'digest_page', { url: article.url, page });
@@ -176,10 +163,10 @@ export async function publishPage(deps: Pick<SummariseDeps, 'db' | 'http' | 'tel
 }
 
 /** The Instant View page is the item's "read full article" link; a failed publish keeps the post URL. */
-async function pageLink(telegraph: TelegraphClient | undefined, article: Article): Promise<string | null> {
-  if (telegraph === undefined) return null;
+async function pageLink(telegraph: TelegraphClient | undefined, article: Article, signal: AbortSignal): Promise<string | null> {
+  if (telegraph === undefined || signal.aborted) return null;
   try {
-    return await publishArticle(telegraph, article);
+    return await publishArticle(telegraph, article, signal);
   } catch (err) {
     log('warn', 'digest_telegraph_failed', { url: article.url, cause: message(err) });
     return null;
@@ -223,28 +210,33 @@ async function pictures(deps: SummariseDeps, post: PostRow, article: Article | n
 }
 
 /** Two transport attempts, then two language re-asks; a still-mixed answer ships as it is (ADR-033). */
-async function askSummary(gemini: Gemini, lang: DigestLang, title: string, text: string, signal: AbortSignal): Promise<Summary | null> {
-  let mixed: Summary | null = null;
+async function askSummary(gemini: Gemini, lang: DigestLang, title: string, text: string, signal: AbortSignal, postId: number): Promise<Summary | null> {
+
   let failures = 0;
   let reasks = 0;
-  while (failures < 2 && reasks <= LANGUAGE_REASKS) {
+  const attemptLimit = gemini.scheduled ? 1 : 2;
+  while (failures < attemptLimit && reasks <= 1) {
     try {
-      const clean = cleanSummary(await gemini.json<unknown>(SUMMARY_SCHEMA, summaryPrompt(lang, title, text, reasks > 0), signal, SUMMARY_RESERVE));
+      const repair = reasks > 0;
+      const clean = cleanSummary(await withinGeminiUnit(`summary:${postId}${repair ? ':repair' : ''}`,
+        () => gemini.json<unknown>(SUMMARY_SCHEMA, summaryPrompt(lang, title, text, repair), signal, SUMMARY_RESERVE,
+          repair ? 'summary_repair' : 'summary'), repair ? 1 : 3));
       if (clean === null) {
         failures++;
         continue;
       }
       if (!offLanguage(lang, [clean.headline, clean.description, ...clean.key_points])) return clean;
-      mixed ??= clean;
+
       log('warn', 'digest_language_mixed', { lang, reasks });
       reasks++;
     } catch (err) {
-      if (signal.aborted) throw err;
+      if (err instanceof GeminiDeferred) throw err;
+      if (signal.aborted) return null;
       failures++;
       log('warn', 'digest_summary_failed', { attempt: failures, cause: message(err) });
     }
   }
-  return mixed;
+  return null;
 }
 
 /**
@@ -267,6 +259,21 @@ function parseSummary(json: string): Summary | null {
   } catch {
     return null;
   }
+}
+
+function validatedCache(json: string | undefined, lang: DigestLang): Summary | null {
+  const result = json === undefined ? null : parseSummary(json);
+  return result && !offLanguage(lang, [result.headline, result.description, ...result.key_points]) ? result : null;
+}
+
+export function originalItem(post: PostRow, sourceTitle: string | null, summary: Summary | null = null): SummarisedItem {
+  const title = payloadOf(post.payload_json).title || post.url || 'Post';
+  return {
+    postId: post.id, headline: summary?.headline ?? clamp(title, MAX_HEADLINE), originalTitle: null,
+    description: summary?.description ?? '', points: summary?.key_points ?? [], images: [],
+    link: summary ? post.telegraph_url ?? post.url : post.url, url: post.url, publishedAt: post.published_at,
+    sourceTitle, fellBack: summary === null,
+  };
 }
 
 export function summaryPrompt(lang: DigestLang, title: string, text: string, retry = false): string {

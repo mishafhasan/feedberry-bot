@@ -79,7 +79,7 @@ interface Piece {
 }
 
 export function renderDigest(input: RenderInput): MessagePlan[] {
-  if (input.items.length === 0) {
+  if (input.postCount === 0) {
     const html = `${headerOf(input, 1, 1)}<p>${esc(t(input.lang, 'digest.empty'))}</p>`;
     return [{ kind: 'rich', html, media: [] }];
   }
@@ -135,14 +135,17 @@ function itemPiece(input: RenderInput, item: DigestItem, number: number): Piece 
   const link = readFull === null ? '' : `<p><a href="${esc(readFull)}">${esc(t(input.lang, 'digest.readFull'))}</a></p>`;
 
   // Headline first, then the source/time line the rest of the bot prints, then the story.
-  const html = `<h3>${number}. ${esc(item.headline)}</h3>${original}${header}${slideshow}<p>${esc(item.description)}</p>${points}${link}<hr/>`;
+  const description = item.fellBack
+    ? `<p><i>${input.lang === 'ta' ? 'அசல் தலைப்பு' : 'Original headline'}</i></p>`
+    : item.description ? `<p>${esc(item.description)}</p>` : '';
+  const html = `<h3>${number}. ${esc(item.headline)}</h3>${original}${header}${slideshow}${description}${points}${link}<hr/>`;
   const blocks =
     1 + // heading
     (original === '' ? 0 : 1) +
     1 + // source heading
     (item.publishedAt === null ? 0 : 1) +
     (images.length === 0 ? 0 : images.length === 1 ? 1 : images.length + 1) +
-    1 + // description
+    (description === '' ? 0 : 1) +
     (item.points.length === 0 ? 0 : item.points.length + 2) +
     (link === '' ? 0 : 1) +
     1; // rule

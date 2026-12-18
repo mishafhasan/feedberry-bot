@@ -13,6 +13,13 @@ const QUEUE_LIMIT = 100;
 const SILENT_FETCH_MS = 26 * 60 * 60 * 1000;
 
 export const alerts = {
+  async digestDegraded(db: Db, notifier: Notifier, chatId: number, originalCount: number, now = Date.now()): Promise<boolean> {
+    const code = 'alert:digest_degraded';
+    if (db.prepare('SELECT 1 FROM events WHERE code = ? AND chat_id = ? AND at >= ? LIMIT 1').get(code, chatId, now - DAY_MS)) return false;
+    recordEvent(db, { level: 'warn', code, chatId, detail: String(originalCount), at: now });
+    await notifier.notify(`Digest for destination #${chatId} delivered ${originalCount} original headlines without Gemini summaries.`);
+    return true;
+  },
   /** (a) three consecutive failures on one source, at most once per source per 24 h. */
   async sourceFailing(db: Db, notifier: Notifier, sourceId: number, code: string, now = Date.now()): Promise<boolean> {
     if (hasRecent(db, 'alert:source', sourceId, now - DAY_MS)) return false;

@@ -91,7 +91,7 @@ interface RawResponse {
 }
 
 /** Connects to the resolved IP with the original Host header: no re-resolve, no DNS rebinding. */
-function rawRequest(u: URL, address: string, { maxBytes, timeoutMs = 20_000, headers }: HttpOptions): Promise<RawResponse> {
+function rawRequest(u: URL, address: string, { maxBytes, timeoutMs = 20_000, headers, signal }: HttpOptions): Promise<RawResponse> {
   const secure = u.protocol === 'https:';
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -118,7 +118,7 @@ function rawRequest(u: URL, address: string, { maxBytes, timeoutMs = 20_000, hea
         },
         lookup: ((_h: string, _o: unknown, cb: (err: Error | null, addr: string, family: number) => void) =>
           cb(null, address, isIP(address))) as never,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
       },
       (res) => {
         const chunks: Buffer[] = [];

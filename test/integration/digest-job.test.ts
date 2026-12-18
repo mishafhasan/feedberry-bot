@@ -417,7 +417,7 @@ test('digest job: a quota error walks the model ladder instead of failing the jo
   }
 });
 
-test('digest job: every summary failing leaves the window pinned and the job queued', async () => {
+test('digest job: every summary failing sends original headlines and commits the window', async () => {
   const api = await fakeBotApi();
   const { dir, db, digest } = seed();
   const now = Date.UTC(2026, 10, 16, 8, 0);
@@ -428,15 +428,15 @@ test('digest job: every summary failing leaves the window pinned and the job que
     enqueue(db, { kind: 'digest', targetId: digest.id, priority: PRIORITY.scheduled, runAfter: now });
     await runOnce(deps, now);
 
-    assert.equal(api.last('sendRichMessage'), undefined, 'nothing ships when every story failed');
+    assert.ok(api.last('sendRichMessage'), 'original headlines ship when every summary failed');
     const job = db.prepare("SELECT state, attempts, last_error FROM jobs WHERE kind = 'digest'").get() as { state: string; attempts: number; last_error: string | null };
-    assert.equal(job.state, 'queued', 'the worker reschedules instead of failing the job');
+    assert.equal(job.state, 'done');
     assert.equal(job.attempts, 1);
-    assert.match(String(job.last_error), /E_FEED_DOWN/);
+    assert.equal(job.last_error, null);
 
     const after = getDigest(db, digest.id);
-    assert.equal(after?.window_end, now + 1, 'the retry must select the same posts');
-    assert.equal(after?.last_window_end, null);
+    assert.equal(after?.window_end, null);
+    assert.equal(after?.last_window_end, now + 1);
   } finally {
     db.close();
     await api.close();
@@ -487,7 +487,7 @@ test('digest job: a digest too big for one message is sent as every part, losing
   }
 });
 
-test('digest job: a deterministic photo-dimension refusal fails once', async () => {
+test('digest job: a deterministic photo-dimension refusal retries once without attachments', async () => {
   const api = await fakeBotApi({}, { failRichParts: [1], failRichError: 'Bad Request: PHOTO_INVALID_DIMENSIONS' });
   const { dir, db, digest } = seed();
   const now = Date.UTC(2026, 10, 16, 8, 0);
@@ -497,13 +497,13 @@ test('digest job: a deterministic photo-dimension refusal fails once', async () 
     enqueue(db, { kind: 'digest', targetId: digest.id, priority: PRIORITY.scheduled, runAfter: now });
     await runOnce(deps, now);
 
-    assert.equal(api.calls.filter((call) => call.method === 'sendRichMessage').length, 1);
+    assert.equal(api.calls.filter((call) => call.method === 'sendRichMessage').length, 2);
     const job = db.prepare("SELECT state, attempts, last_error FROM jobs WHERE kind = 'digest'").get() as { state: string; attempts: number; last_error: string | null };
-    assert.equal(job.state, 'failed');
+    assert.equal(job.state, 'done');
     assert.equal(job.attempts, 1);
-    assert.match(String(job.last_error), /PHOTO_INVALID_DIMENSIONS/);
-    assert.equal(getDigest(db, digest.id)?.window_end, now + 1);
-    assert.equal(getDigest(db, digest.id)?.last_window_end, null);
+    assert.equal(job.last_error, null);
+    assert.equal(getDigest(db, digest.id)?.window_end, null);
+    assert.equal(getDigest(db, digest.id)?.last_window_end, now + 1);
   } finally {
     db.close();
     await api.close();
@@ -548,6 +548,37 @@ test('digest job: a refused part does not cost the parts after it, and a size re
     assert.equal(job.attempts, 1, 'a refusal that repeats for the same payload does not walk the ladder');
     assert.equal(job.state, 'failed', 'it fails once, loudly, instead of re-sending the tail on every rung');
     assert.match(String(job.last_error), /RICH_MESSAGE_TEXT_TOO_LONG/, 'and the cause names the refusal');
+  } finally {
+    db.close();
+    await api.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+
+test('digest delivery resumes only the failed part after closing and reopening SQLite', async () => {
+  const api = await fakeBotApi({}, { failRichParts: [1] });
+  const { dir, db: initial, digest, sourceIds } = seed();
+  const now = Date.UTC(2026, 10, 16, 8);
+  let db = initial;
+  const { gemini, bodies } = fakeGemini();
+  try {
+    const stories = Array.from({ length: 400 }, (_, index) => ({
+      guid: 'resume-' + index, link: 'https://blog.test/resume-' + index,
+      title: 'Resume headline ' + index + ' ' + 'x'.repeat(90),
+      summary: 'Feed body', publishedAt: now - 20 * HOUR, media: [],
+    }));
+    insertPosts(db, sourceIds[0] as number, stories, now);
+    await assert.rejects(runDigest(workerDeps(db, api.apiRoot, gemini, api), digest.id, now), /RICH_MESSAGE_TEXT_TOO_LONG/);
+    const firstCalls = api.calls.filter((call) => call.method === 'sendRichMessage').length;
+    const requestCount = bodies.length;
+    assert.ok(firstCalls > 1);
+    db.close();
+    db = openDb(join(dir, 'bot.db'));
+    await runDigest(workerDeps(db, api.apiRoot, gemini, api), digest.id, now + 60_000);
+    assert.equal(api.calls.filter((call) => call.method === 'sendRichMessage').length, firstCalls + 1);
+    assert.equal(bodies.length, requestCount);
+    assert.equal(getDigest(db, digest.id)?.last_window_end, now + 1);
   } finally {
     db.close();
     await api.close();

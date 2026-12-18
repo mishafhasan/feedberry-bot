@@ -102,3 +102,7 @@ test('rich_more: one message with the Show more button, expanded in place by fil
     await api.close();
   }
 });
+test('digest plain text fallback keeps original story links and boundaries', () => {
+  const html = '<h3>One</h3><p><a href="https://example.com/story?a=1&amp;b=2">Read</a></p><hr/><h3>Two</h3>';
+  assert.match(plainText(html, true), /One\nRead https:\/\/example.com\/story\?a=1&b=2\n\nTwo/);
+});
