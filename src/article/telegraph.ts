@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { JSDOM } from 'jsdom';
@@ -14,7 +15,7 @@ export interface TelegraphPage {
 
 /** The Telegra.ph API (ADR-007). Injected so tests never touch the network. */
 export interface TelegraphClient {
-  createPage(page: TelegraphPage): Promise<string>;
+  createPage(page: TelegraphPage, signal?: AbortSignal): Promise<string>;
 }
 
 export const MAX_CONTENT_BYTES = 65_000;
@@ -23,7 +24,6 @@ const MAX_AUTHOR = 128;
 const API = 'https://api.telegra.ph';
 const TIMEOUT_MS = 20_000;
 const FLOOD = /FLOOD_WAIT_(\d+)/;
-const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface TelegraphReply {
   ok?: boolean;
@@ -31,12 +31,12 @@ interface TelegraphReply {
   result?: { url?: string; access_token?: string };
 }
 
-async function callTelegraph(method: string, body: unknown): Promise<TelegraphReply> {
+async function callTelegraph(method: string, body: unknown, signal?: AbortSignal): Promise<TelegraphReply> {
   const res = await fetch(`${API}/${method}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS),
   });
   return (await res.json().catch(() => ({}))) as TelegraphReply;
 }
@@ -55,15 +55,15 @@ function tokenFile(): string | null {
   return join(dirname(dbPath), 'telegraph-token.txt');
 }
 
-async function createAccount(): Promise<string> {
-  const reply = await callTelegraph('createAccount', { short_name: 'feedberry', author_name: 'FeedBerry' });
+async function createAccount(signal?: AbortSignal): Promise<string> {
+  const reply = await callTelegraph('createAccount', { short_name: 'feedberry', author_name: 'FeedBerry' }, signal);
   const token = reply.result?.access_token;
   if (!reply.ok || !token) throw new Coded(E.TELEGRAPH, reply.error ?? 'createAccount failed');
   log('info', 'telegraph_account', { created: true });
   return token;
 }
 
-async function accessToken(fresh = false): Promise<string> {
+async function accessToken(fresh = false, signal?: AbortSignal): Promise<string> {
   const fromEnv = (process.env.TELEGRAPH_TOKEN ?? '').trim();
   if (fromEnv) return fromEnv;
   if (cachedToken && !fresh) return cachedToken;
@@ -81,7 +81,7 @@ async function accessToken(fresh = false): Promise<string> {
     }
   }
 
-  cachedToken = await createAccount();
+  cachedToken = await createAccount(signal);
   if (file) {
     try {
       writeFileSync(file, cachedToken, 'utf8');
@@ -94,7 +94,7 @@ async function accessToken(fresh = false): Promise<string> {
 }
 
 export const telegraphClient: TelegraphClient = {
-  async createPage(page) {
+  async createPage(page, signal) {
     const body = (token: string) => ({
       access_token: token,
       title: page.title.slice(0, MAX_TITLE),
@@ -106,18 +106,18 @@ export const telegraphClient: TelegraphClient = {
     // A digest publishes dozens of pages at once; Telegra.ph answers FLOOD_WAIT_n and the documented
     // retry is to wait those seconds. Three waits, then the caller keeps the post's own URL.
     for (let attempt = 1; ; attempt++) {
-      let reply = await callTelegraph('createPage', body(await accessToken()));
+      let reply = await callTelegraph('createPage', body(await accessToken(false, signal)), signal);
       // A revoked or stale stored token is recoverable: mint one new account and retry once.
       if (reply.error === 'ACCESS_TOKEN_INVALID') {
         log('warn', 'telegraph_token_stale', {});
-        reply = await callTelegraph('createPage', body(await accessToken(true)));
+        reply = await callTelegraph('createPage', body(await accessToken(true, signal)), signal);
       }
       const url = reply.result?.url;
       if (reply.ok && url) return url;
       const seconds = Number(FLOOD.exec(reply.error ?? '')?.[1] ?? NaN);
       if (Number.isNaN(seconds) || attempt >= 4) throw new Coded(E.TELEGRAPH, reply.error ?? 'createPage failed');
       log('warn', 'telegraph_flood_wait', { seconds, attempt });
-      await sleep(Math.min(seconds, 30) * 1000);
+      await sleep(Math.min(seconds, 30) * 1000, undefined, { signal });
     }
   },
 };
@@ -126,13 +126,14 @@ export const telegraphClient: TelegraphClient = {
  * R12's page. Over 64 KB the nodes are split and chained with "Read Next page" links, exactly as
  * formatbot1 does — Telegra.ph caps a page's content, not the article.
  */
-export async function publishArticle(client: TelegraphClient, article: Article): Promise<string> {
+export async function publishArticle(client: TelegraphClient, article: Article, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
   const nodes = telegraphNodes(article.html);
   const authorName = article.byline ?? new URL(article.url).hostname;
   const payload = (content: string) => ({ title: article.title, authorName, content });
   const bytes = Buffer.byteLength(JSON.stringify(nodes), 'utf8');
 
-  if (bytes <= MAX_CONTENT_BYTES) return client.createPage(payload(JSON.stringify(nodes)));
+  if (bytes <= MAX_CONTENT_BYTES) return client.createPage(payload(JSON.stringify(nodes)), signal);
 
   const parts = Math.ceil(bytes / MAX_CONTENT_BYTES);
   const groups = chunk(nodes, Math.ceil(nodes.length / parts));
@@ -143,7 +144,7 @@ export async function publishArticle(client: TelegraphClient, article: Article):
     if (next) {
       body.push({ tag: 'p', children: [{ tag: 'a', attrs: { href: next }, children: ['Read Next page'] }] });
     }
-    next = await client.createPage(payload(JSON.stringify(body)));
+    next = await client.createPage(payload(JSON.stringify(body)), signal);
     log('info', 'telegraph_page', { index, bytes: Buffer.byteLength(JSON.stringify(body), 'utf8') });
   }
   return next;
@@ -495,4 +496,3 @@ function trimmed(nodes: unknown[]): unknown[] {
   }
   return out;
 }
-

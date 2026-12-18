@@ -1,3 +1,4 @@
+import { enqueue, PRIORITY } from '../jobs/queue.ts';
 import type { Config } from '../config.ts';
 import { tx, type Db } from '../db/index.ts';
 import { listPendingForSource, markPendingDelivery } from '../db/repos/deliveries.ts';
@@ -100,13 +101,16 @@ async function applyHooks(after: PipelineHook['after'], context: HookContext, pl
  * Stages 2 → 3 → 4 → 6 → 7 → 8 for one source (ARCHITECTURE §5.1). Delivery always stays in
  * stage 7, so the rate limiter cannot be bypassed by any future hook.
  */
-export async function runFetchSource(deps: RunDeps, sourceId: number, now = Date.now()): Promise<RunResult> {
+export async function runFetchSource(deps: RunDeps, sourceId: number, now = Date.now(), options?: { signal: AbortSignal; fetchOnly: boolean }): Promise<RunResult> {
   const source = getSource(deps.db, sourceId);
   if (!source || source.enabled !== 1) return { fresh: 0, delivered: 0, failed: 0 };
 
   let fresh = 0;
   try {
-    const feed = await fetchSourceFeed(deps.http, refOfSource(source), sourceContentKinds(deps.db, sourceId), deps.cfg.rsshubBase);
+    options?.signal.throwIfAborted();
+    const http: RunDeps['http'] = options ? (url, args) => deps.http(url, { ...args, signal: options.signal }) : deps.http;
+    const feed = await fetchSourceFeed(http, refOfSource(source), sourceContentKinds(deps.db, sourceId), deps.cfg.rsshubBase);
+    options?.signal.throwIfAborted();
     // A discovered feed URL is stored once, so the next check goes straight to the feed (§5.3).
     if (source.feed_url === null && feed.feedUrl) setSourceFeedUrl(deps.db, sourceId, feed.feedUrl);
     const newItems = unseenItems(deps.db, sourceId, feed.items);
@@ -115,6 +119,7 @@ export async function runFetchSource(deps: RunDeps, sourceId: number, now = Date
     recordSuccess(deps.db, sourceId, now);
     recordEvent(deps.db, { level: 'info', code: 'fetch_ok', sourceId, detail: `${fresh} new`, at: now });
   } catch (err) {
+    if (options?.signal.aborted) throw err;
     const code = isCoded(err) ? err.code : 'E_UNKNOWN';
     const failures = recordFailure(deps.db, sourceId, code, now);
     recordEvent(deps.db, { level: 'error', code: 'fetch_fail', sourceId, detail: code, at: now });
@@ -123,6 +128,10 @@ export async function runFetchSource(deps: RunDeps, sourceId: number, now = Date
     throw err;
   }
 
+  if (options?.fetchOnly) {
+    enqueue(deps.db, { kind: 'deliver_post', targetId: sourceId, priority: PRIORITY.scheduled, runAfter: now });
+    return { fresh, delivered: 0, failed: 0 };
+  }
   const { delivered, failed } = await deliverPending(deps, sourceId, now);
   log('info', 'fetch_done', { source: sourceId, fresh, delivered, failed });
   return { fresh, delivered, failed };
