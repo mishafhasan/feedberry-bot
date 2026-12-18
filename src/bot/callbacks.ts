@@ -1204,8 +1204,6 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
         const files = await prepareMedia(deps.media, items, dir, {
           maxMb: deps.cfg.limits.maxDownloadMb,
           ladderUrl: ladderFor(ref.platform, ref.canonicalUrl),
-          // A post's picture keeps its own pixels; Telegram would shrink it as a photo.
-          keepPhotoPixels: true,
           // The page was already read for its name and date: its poster is free (ADR-027).
           poster: async () => meta.image,
           // Instagram's post card is the post's own picture, even when RSSHub times out (ADR-031).
@@ -1361,7 +1359,7 @@ async function pagePostDelivery(deps: BotDeps, post: PagePost, link: string, dir
   const poster = async (): Promise<string | null> => (await pageMeta(deps.http, link)).image;
   let files: MediaFile[] = [];
   try {
-    files = await prepareMedia(deps.media, post.items, dir, { maxMb: deps.cfg.limits.maxDownloadMb, poster, keepPhotoPixels: true });
+    files = await prepareMedia(deps.media, post.items, dir, { maxMb: deps.cfg.limits.maxDownloadMb, poster });
   } catch (err) {
     // Over the size cap the post still ships its words; the media is the part that is lost.
     log('warn', 'page_media_failed', { code: isCoded(err) ? err.code : 'unknown' });

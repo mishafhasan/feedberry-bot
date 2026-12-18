@@ -31,12 +31,16 @@ export function telegramPhotoFits({ width, height }: ImageDimensions): boolean {
     && Math.max(width, height) <= Math.min(width, height) * 20;
 }
 
-/** Telegram stores a photo at most this many pixels on its long side, whatever was uploaded. */
-export const TELEGRAM_PHOTO_SIDE = 2560;
-
-/** True when Telegram would hand the reader fewer pixels than the file carries. */
-export const telegramDownscales = ({ width, height }: ImageDimensions): boolean =>
-  Math.max(width, height) > TELEGRAM_PHOTO_SIDE;
+/** Repair an otherwise unsendable aspect ratio or dimension sum, without cropping. */
+export async function repairPhoto(file: string, output: string, dimensions: ImageDimensions, signal: AbortSignal): Promise<void> {
+  const factor = Math.min(1, 2560 / Math.max(dimensions.width, dimensions.height));
+  const width = Math.max(1, Math.floor(dimensions.width * factor));
+  const height = Math.max(1, Math.floor(dimensions.height * factor));
+  // JPEG chroma subsampling rounds odd padding down; round up so the 20:1 limit still holds.
+  const paddedWidth = 2 * Math.ceil(Math.max(width, height / 20) / 2);
+  const paddedHeight = 2 * Math.ceil(Math.max(height, width / 20) / 2);
+  await run('ffmpeg', ['-v', 'error', '-xerror', '-max_pixels', '100000000', '-i', file, '-vf', `scale=${width}:${height},pad=${paddedWidth}:${paddedHeight}:(ow-iw)/2:(oh-ih)/2`, '-frames:v', '1', '-q:v', '2', '-y', output], { timeout: 30_000, signal });
+}
 
 /** Image dimensions through the same ffprobe runtime the production image already installs. */
 export async function probeDimensions(file: string): Promise<ImageDimensions | null> {
