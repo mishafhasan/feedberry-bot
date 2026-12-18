@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 export type Db = DatabaseSync;
 
 /** Bump when schema.sql changes; the version lives in PRAGMA user_version (ADR-009). */
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 10;
 
 /** v1 → v2: Download mode stores deliveries with post_id = NULL (ADR-013). */
 const MIGRATION_V2 = `
@@ -106,6 +106,58 @@ const MIGRATION_V8 = `
   );
 `;
 
+const MIGRATION_V9 = `
+CREATE TABLE IF NOT EXISTS gemini_requests (
+  id INTEGER PRIMARY KEY,
+  scope TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  day TEXT NOT NULL,
+  tokens INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS gemini_request_scope_time ON gemini_requests(scope, at);
+CREATE INDEX IF NOT EXISTS gemini_request_scope_day ON gemini_requests(scope, day);
+CREATE TABLE IF NOT EXISTS gemini_cooldowns (
+  scope TEXT PRIMARY KEY,
+  until_at INTEGER NOT NULL
+);
+`;
+
+const MIGRATION_V10 = `
+CREATE TABLE IF NOT EXISTS gemini_health (
+  route TEXT PRIMARY KEY,
+  failures INTEGER NOT NULL DEFAULT 0,
+  paused_until INTEGER NOT NULL DEFAULT 0,
+  pause_ms INTEGER NOT NULL DEFAULT 0,
+  probe_until INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS digest_run_budget (
+  digest_id INTEGER NOT NULL REFERENCES digests(id) ON DELETE CASCADE,
+  window_end INTEGER NOT NULL,
+  deadline INTEGER NOT NULL,
+  snapshot TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(digest_id, window_end)
+);
+CREATE TABLE IF NOT EXISTS digest_unit_attempts (
+  digest_id INTEGER NOT NULL,
+  window_end INTEGER NOT NULL,
+  unit TEXT NOT NULL,
+  attempts INTEGER NOT NULL,
+  PRIMARY KEY(digest_id, window_end, unit),
+  FOREIGN KEY(digest_id, window_end) REFERENCES digest_run_budget(digest_id, window_end) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS digest_parts (
+  digest_id INTEGER NOT NULL REFERENCES digests(id) ON DELETE CASCADE,
+  window_end INTEGER NOT NULL,
+  part INTEGER NOT NULL,
+  plan TEXT NOT NULL,
+  message_ids TEXT,
+  sending_at INTEGER,
+  asset_bytes INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(digest_id, window_end, part)
+);
+`;
+
 export function openDb(path: string): Db {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
@@ -134,6 +186,8 @@ function migrate(db: Db): void {
       if (current <= 5) db.exec(MIGRATION_V6);
       if (current <= 6) db.exec(MIGRATION_V7);
       if (current <= 7) db.exec(MIGRATION_V8);
+      if (current <= 8) db.exec(MIGRATION_V9);
+      if (current <= 9) db.exec(MIGRATION_V10);
     }
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   });
