@@ -1,8 +1,8 @@
 import { GrammyError, InputFile, type Api } from 'grammy';
-import type { InputMediaPhoto, InputRichMessage } from 'grammy/types';
+import type { InputMediaDocument, InputMediaPhoto, InputMediaVideo, InputRichMessage } from 'grammy/types';
 import { log } from '../obs/log.ts';
 import { Coded, E, isCoded } from '../platform/errors.ts';
-import { chunk } from '../render/albums.ts';
+import { ALBUM_MAX } from '../render/albums.ts';
 import { splitMessage } from '../render/caption.ts';
 import type { MediaKind, MessagePlan } from '../render/message-plan.ts';
 import { RateLimiter, sharedLimiter } from './ratelimit.ts';
@@ -162,7 +162,13 @@ export class TelegramSender {
     const ids: number[] = [];
     let replyTo: number | undefined;
 
-    for (const [index, group] of chunk(items).entries()) {
+    const groups: Array<typeof items> = [];
+    for (const item of items) {
+      const last = groups.at(-1);
+      if (!last || last.length === ALBUM_MAX || (last[0]?.kind === 'document') !== (item.kind === 'document')) groups.push([item]);
+      else last.push(item);
+    }
+    for (const [index, group] of groups.entries()) {
       const head = index === 0 ? parts[0] : undefined;
       let messageIds: number[];
 
@@ -176,8 +182,7 @@ export class TelegramSender {
           ...(itemIndex === 0 && head ? { caption: head, parse_mode: 'HTML' as const } : {}),
         }));
         // OQ-12: an album reserves one token per item against the group/global buckets.
-        // shortcut: grammY's typings take one media family per group; the API accepts documents beside photos.
-        const messages = await this.run(target, group.length, () => this.api.sendMediaGroup(target.chatId, media as InputMediaPhoto[], this.groupBody(target, replyTo)));
+        const messages = await this.run(target, group.length, () => this.api.sendMediaGroup(target.chatId, media as InputMediaDocument[] | Array<InputMediaPhoto | InputMediaVideo>, this.groupBody(target, replyTo)));
         messageIds = messages.map((message) => message.message_id);
       }
 

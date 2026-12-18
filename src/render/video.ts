@@ -2,6 +2,8 @@ import { clampMessage, esc, type MediaFile, type MessagePlan } from './message-p
 
 /** Bot API upload ceiling for multipart sends [TG-FILES]. */
 export const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+/** Bot API photo ceiling for a multipart upload; larger images are documents. */
+export const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 /** The 3-minute rule of §8.1 R6–R8. */
 export const LONG_VIDEO_SEC = 180;
 
@@ -22,14 +24,12 @@ export const overCeiling = (file: MediaFile): boolean => file.size > MAX_UPLOAD_
  */
 export const unsendable = (file: MediaFile): boolean => file.path === '' || overCeiling(file);
 
-/** R15: what an album may upload. Telegram refuses a group that mixes a file with photos or clips,
- * so one file makes the whole album files — same order, every item at its own pixels. */
+/** R15: preserve each media type; the sender separates incompatible groups. */
 export function albumMedia(files: MediaFile[]): Array<{ file: string; kind: 'photo' | 'video' | 'document' }> {
   const sendable = files.filter((file) => !unsendable(file));
-  const asFiles = sendable.some((file) => file.kind === 'document');
   return sendable.map((file) => ({
     file: file.path,
-    kind: asFiles ? 'document' : file.kind === 'video' ? 'video' : 'photo',
+    kind: file.kind === 'document' ? 'document' : file.kind === 'video' ? 'video' : 'photo',
   }));
 }
 
