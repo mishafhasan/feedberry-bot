@@ -217,7 +217,7 @@ test('a dead model twice falls back to the feed and writes no cache', async () =
     assert.equal(calls(), 2, 'one retry, then the fallback');
     assert.equal(item.fellBack, true);
     assert.equal(item.headline, 'Feed title');
-    assert.equal(item.description, 'The feed body of the post.');
+    assert.equal(item.description, '');
     assert.deepEqual(item.points, []);
     assert.equal(getSummary(db, post.id, 'en'), undefined, 'a fallback is never cached');
     assert.equal(getPost(db, post.id)?.id, post.id);
@@ -345,7 +345,7 @@ test('a page the digest publishes is stored on the post and written once', async
     assert.deepEqual(seen, ['https://blog.test/one'], 'the page just written is not fetched back');
 
     // The other language reads the stored page: one publish for the post, ever.
-    const { gemini: second } = countingGemini(() => ({ headline: 'H2', description: 'D2', key_points: [] }));
+    const { gemini: second } = countingGemini(() => ({ headline: 'புதிய செய்தி', description: 'இன்றைய செய்தி வெளியானது', key_points: [] }));
     const again = await summarisePost({ db, http: serve, media: noEngine, telegraph, gemini: second, maxMb: 100 }, getPost(db, post.id) as PostRow, 'ta', dir, new AbortController().signal, 'Blog');
     assert.equal(published, 1, 'no second publish');
     assert.equal(again.link, 'https://telegra.ph/New');
@@ -471,7 +471,7 @@ test('the prompt names the language and treats the article as data', () => {
   assert.match(summaryPrompt('ta', 'Feed title', 'The article text.', true), /previous answer broke that language rule/);
 });
 
-test('a Tanglish answer is asked for twice more and then ships as it was written', async () => {
+test('an invalid Tanglish answer falls back and stays out of the cache', async () => {
   const { dir, db, post } = seedPost();
   try {
     // Tamil typed in Latin letters: no Tamil script at all, which is the reported failure.
@@ -479,10 +479,10 @@ test('a Tanglish answer is asked for twice more and then ships as it was written
     const { gemini, calls } = countingGemini(() => tanglish);
 
     const item = await summarisePost({ db, http, media: noEngine, gemini, maxMb: 100 }, post, 'ta', dir, new AbortController().signal, 'Blog');
-    assert.equal(calls(), 3, 'the answer plus two re-asks');
-    assert.equal(item.headline, 'Puthiya GPU thittam arimugam', 'a mixed summary still ships');
-    assert.equal(item.fellBack, false, 'it is a summary, not a fallback');
-    assert.equal(getSummary(db, post.id, 'ta')?.json.includes('Puthiya'), true, 'and it is cached');
+    assert.equal(calls(), 2, 'the answer plus one correction');
+    assert.equal(item.headline, 'Feed title');
+    assert.equal(item.fellBack, true);
+    assert.equal(getSummary(db, post.id, 'ta'), undefined);
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

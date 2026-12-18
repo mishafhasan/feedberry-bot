@@ -1,3 +1,4 @@
+import { withinGeminiUnit } from './quota.ts';
 import { execFile } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -26,10 +27,10 @@ export interface AudioOverview {
 }
 
 /** The MP3 step, injectable like the thumbnailer: tests never depend on a host ffmpeg. */
-export type AudioEncoder = (pcm: Buffer, file: string, title: string) => Promise<void>;
+export type AudioEncoder = (pcm: Buffer, file: string, title: string, signal?: AbortSignal) => Promise<void>;
 
 /** PCM → 64 kbps MP3 with the digest's title in the file's own tags. */
-export const ffmpegEncode: AudioEncoder = async (pcm, file, title) => {
+export const ffmpegEncode: AudioEncoder = async (pcm, file, title, signal) => {
   const pcmPath = `${file}.pcm`;
   await writeFile(pcmPath, pcm);
   await run(
@@ -47,7 +48,7 @@ export const ffmpegEncode: AudioEncoder = async (pcm, file, title) => {
       '-metadata', 'artist=FeedBerry',
       file,
     ],
-    { timeout: 60_000 },
+    { timeout: 60_000, signal },
   );
 };
 
@@ -112,7 +113,16 @@ function splitLong(text: string, limit: number): string[] {
 function wrapWords(sentence: string, limit: number): string[] {
   const out: string[] = [];
   let line = '';
-  for (const word of sentence.split(' ')) {
+  const words = sentence.split(' ').flatMap((word) => {
+    if (word.length <= limit) return [word];
+    const chars = Array.from(word);
+    const pieces: string[] = [];
+    for (let i = 0; i < chars.length; i += Math.max(1, Math.floor(limit / 2))) {
+      pieces.push(chars.slice(i, i + Math.max(1, Math.floor(limit / 2))).join(''));
+    }
+    return pieces;
+  });
+  for (const word of words) {
     const next = line === '' ? word : `${line} ${word}`;
     if (next.length <= limit) {
       line = next;
@@ -131,11 +141,14 @@ function wrapWords(sentence: string, limit: number): string[] {
  * returns null: the digest ships without a player (ADR-029, ADR-033).
  */
 export async function audioOverview(gemini: Gemini, script: string, dir: string, title: string, signal: AbortSignal, encode: AudioEncoder = ffmpegEncode): Promise<AudioOverview | null> {
+  const chunks = chunkScript(script, gemini.scheduled ? 2_000 : AUDIO_CHUNK_CHARS);
+  const voice = gemini.scheduled && gemini.voiceFor ? gemini.voiceFor(chunks) : gemini;
+  if (!voice || signal.aborted) return null;
   let calls = 0;
   const speak = async (text: string): Promise<Buffer> => {
     calls++;
     try {
-      return await gemini.speak(text, signal);
+      return await voice.speak(text, signal);
     } catch (err) {
       // A 429 already walked the ladder; only a payload the voice could not swallow is worth splitting.
       if (signal.aborted || text.length <= AUDIO_RETRY_CHARS || (isCoded(err) && !inputTooLong(err))) throw err;
@@ -148,12 +161,14 @@ export async function audioOverview(gemini: Gemini, script: string, dir: string,
 
   try {
     const pieces: Buffer[] = [];
-    for (const chunk of chunkScript(script)) pieces.push(await speak(chunk));
+    for (const [index, chunk] of chunks.entries()) {
+      pieces.push(await withinGeminiUnit(`tts:${index}`, () => speak(chunk)));
+    }
     const pcm = Buffer.concat(pieces);
     if (pcm.length === 0) throw new Error('no audio bytes');
 
     const file = join(dir, 'overview.mp3');
-    await encode(pcm, file, title);
+    await encode(pcm, file, title, signal);
     return { file, seconds: secondsOf(pcm.length) / SPEECH_RATE };
   } catch (err) {
     // `code` separates "the quota is gone" from "the script is broken" without reading the message.

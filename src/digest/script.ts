@@ -1,3 +1,4 @@
+import { withinGeminiUnit } from './quota.ts';
 import type { DigestItem, DigestLang } from './summarise.ts';
 import type { Gemini } from './gemini.ts';
 import { LANGUAGE_REASKS, LANGUAGE_RETRY, languageRule, offLanguage } from './lang.ts';
@@ -45,19 +46,21 @@ export function scriptPrompt(input: ScriptInput, retry = false): string {
 /** A mixed script is asked again at most twice and then read as it is: a silent digest is worse. */
 export async function writeScript(gemini: Gemini, input: ScriptInput, signal: AbortSignal): Promise<string> {
   let mixed = '';
-  for (let reasks = 0; reasks <= LANGUAGE_REASKS; reasks++) {
+  const limit = gemini.scheduled ? 1 : LANGUAGE_REASKS;
+  for (let reasks = 0; reasks <= limit; reasks++) {
     let script: string;
     try {
-      script = (await gemini.text(scriptPrompt(input, reasks > 0), signal)).replace(/\r\n?/g, '\n').trim();
+      script = (await withinGeminiUnit(reasks === 0 ? 'script' : 'script:repair', () => gemini.text(scriptPrompt(input, reasks > 0), signal), reasks === 0 ? 3 : 1)).replace(/\r\n?/g, '\n').trim();
       if (script === '') throw new Error('gemini wrote an empty script');
     } catch (err) {
       // The re-ask must never cost the audio: a script already in hand is a voice, silence is not.
-      if (mixed !== '') return mixed;
+      if (!gemini.scheduled && mixed !== '') return mixed;
       throw err;
     }
     if (!offLanguage(input.lang, [script])) return script;
     mixed = script;
     log('warn', 'digest_script_language_mixed', { lang: input.lang, reasks });
   }
+  if (gemini.scheduled) throw new Error('digest script failed language validation');
   return mixed;
 }
