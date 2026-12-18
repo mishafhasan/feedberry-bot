@@ -98,7 +98,7 @@ export async function prepareDownload(deps: DownloadDeps, input: DownloadInput):
   const page = await pageOrNull(ref.platform, deps, ref.canonicalUrl);
   if (page !== null) {
     if (input.accept && !(await input.accept(page.text))) return null;
-    return pagePost(deps, page, link, input.dir, ref.platform, tz, input.signal);
+    return pagePost(deps, page, ref.canonicalUrl, input.dir, ref.platform, tz, input.signal);
   }
 
   return enginePost(deps, input, ref);
