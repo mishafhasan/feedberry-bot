@@ -27,6 +27,7 @@ rich-post layout. Production deploy and the restore drill are operator steps.
 |---|---|
 | **Subscribe to a source** | Paste a profile or site link; the bot checks it, shows its latest posts, and asks where to deliver. |
 | **Download Mode** | Paste a single post link and get that post's media and text here, once, without subscribing. |
+| **Inline mode** | Type `@FeedBerryBot <post link>` in any chat to share the post's media, text or Instant View link there; slow downloads fall back to a link result. |
 | **My Sources** | One screen listing every subscription: enable/disable, check now, change cadence, filter by platform, delete. |
 | **Keyword filters** | Per-source and default keyword lists; a post only reaches a chat if it mentions one of them. |
 | **Content kinds** | A YouTube channel can send Videos, Shorts, Community posts, or any mix of them. |
@@ -236,7 +237,7 @@ Hard limits, all enforced:
 |---|---|---|
 | Runtime | Node.js **≥ 24**, ESM | `node:sqlite` needs 24; TypeScript is type-stripped, no build step for `dev` |
 | Language | TypeScript 7 (`tsc` for typecheck + `dist/`) | ~10 typed boundary objects justify it |
-| Bot framework | grammY 1.46 | Long polling, `allowed_updates: message, callback_query, my_chat_member` |
+| Bot framework | grammY 1.46 | Long polling, `allowed_updates: message, callback_query, my_chat_member, inline_query` |
 | Storage | SQLite (WAL) via the built-in `node:sqlite` | No native build step; migrations on boot |
 | Queue | Own `jobs` table | One writer, atomic claim, backoff in `run_after` |
 | Feeds | RSSHub (sidecar), native RSS/Atom/RDF, Bluesky AppView | No public RSSHub instance |
@@ -293,6 +294,8 @@ Notes for a local run:
   RSSHub (or add a `ports` mapping) and set `RSSHUB_BASE=http://localhost:1200`.
 - `ADMIN_CHAT_ID` is your numeric Telegram id — the admin bypasses the access gate. Anyone else starts as
   `pending` and must be approved in `/admin_panel`.
+- Inline mode needs a one-time BotFather step: send `/setinline` to @BotFather and set a placeholder (for
+  example `Paste a post link`). Without it, typing `@FeedBerryBot` in a chat offers no inline results.
 - ffmpeg/ffprobe on the host improve video handling (duration probe, thumbnails); without it the bot falls
   back to unknown-duration rules.
 - One bot token can be polled by one process at a time. Running a local copy against the live token while the

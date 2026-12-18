@@ -24,6 +24,8 @@ Then, from the admin account:
 3. Confirm a post arrives in the chosen chat, then check `/status` again for `1 fetches ok`.
 4. With a Gemini key: open `🫐 Daily AI Summary` on the main menu, pick the chat, sources, language
    and hour, then turn it on. Without the key the button is hidden and no `digest` job exists.
+5. Enable inline mode once: send `/setinline` to @BotFather and set the placeholder (for example
+   `Paste a post link`). The bot then receives `inline_query` updates.
 
 ## 2. Day-to-day
 
@@ -117,6 +119,12 @@ The agent never runs these; the operator does, once per release, with real links
 | YouTube post that was deleted | `E_NO_FEED`, not `E_NO_MEDIA` — there is no cobalt fallback for a post |
 | Threads post link | the whole thread (root + sub-posts) in one message; a shell page falls back to cobalt |
 | One Wired/TechCrunch link | the `👇🏼👇🏼👇🏼` row is a `telegra.ph` link, and Instant View opens under the post |
+| Inline `@FeedBerryBot <Instagram post link>` | a cached photo/video result appears; the silent scratch upload is deleted from the requester's DM |
+| Inline `@FeedBerryBot <article link>` | an article result previews the Telegraph Instant View page |
+| Inline words-only post | an article result with the post's words and its link preview |
+| Inline profile / empty / unsupported link | empty results with a button to open the bot; no download is spent |
+| Inline slow download (over ~8 s) | a link fallback result with an `Open FeedBerry` button before Telegram's query expiry |
+| Inline second request within 2 s / past `MAX_DOWNLOADS_PER_DAY` | a throttle or limit button; no upload is made |
 
 ## 8. Diagnosing `E_FEED_DOWN` on an Instagram add
 
