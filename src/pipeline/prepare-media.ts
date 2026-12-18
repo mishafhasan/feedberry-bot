@@ -73,15 +73,18 @@ export const DOWNLOAD_BUDGET_MS = 300_000;
  * budget. Both doors call this, so neither keeps its own loop. Null means the extractor answered
  * nothing twice; the caller degrades exactly as before.
  */
-export async function resolveWithRetry(engine: MediaEngine, url: string): Promise<ResolvedMedia | null> {
+export async function resolveWithRetry(engine: MediaEngine, url: string, caller?: AbortSignal): Promise<ResolvedMedia | null> {
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const signal = mediaSignal(EXTRACT_BUDGET_MS);
+    if (caller?.aborted) return null;
+    const budget = mediaSignal(EXTRACT_BUDGET_MS);
+    const signal = caller === undefined ? budget : AbortSignal.any([caller, budget]);
     try {
       const resolved = await engine.resolve(url, signal);
       // A budget that expired mid-read answers with what it had; a fresh one may see the rest.
       if (resolved.items.length > 0 || !signal.aborted || attempt === 2) return resolved;
       log('warn', 'media_resolve_retry', { attempt, reason: 'extraction budget expired' });
     } catch (err) {
+      if (caller?.aborted) return null;
       log('warn', 'media_resolve_failed', { attempt, code: isCoded(err) ? err.code : 'unknown', cause: err instanceof Error ? err.message : String(err) });
     }
   }

@@ -1,4 +1,4 @@
-import { extractArticle, type Article } from '../article/readability.ts';
+import { extractArticle, leadOf, type Article } from '../article/readability.ts';
 import { publishArticle, telegraphClient, type TelegraphClient } from '../article/telegraph.ts';
 import type { Http } from '../platform/http.ts';
 import { isCoded } from '../platform/errors.ts';
@@ -31,6 +31,15 @@ export interface ArticleDeps {
   onPage?: (url: string) => void;
 }
 
+/** The plan plus the article facts an inline result or a caller needs. */
+export interface PlannedArticle {
+  plan: MessagePlan;
+  /** The Telegra.ph Instant View page, or null for a thin link-only page. */
+  ivUrl: string | null;
+  title: string;
+  lead: string;
+}
+
 /** Stages 1b → 6 for a single web page: extract, publish to Telegra.ph, format.
  * Returns null only when extraction itself failed, so the caller can fall back to media.
  * The Instant View copy is read first when one exists — static, and it saves the site a fetch
@@ -38,6 +47,11 @@ export interface ArticleDeps {
  * plan — a link card — because a blog post is never dropped.
  */
 export async function planArticle(deps: ArticleDeps, input: ArticleInput): Promise<MessagePlan | null> {
+  return (await planArticleWithMeta(deps, input))?.plan ?? null;
+}
+
+/** The same extraction with the title/lead/Telegraph URL kept for the inline result mapping. */
+export async function planArticleWithMeta(deps: ArticleDeps, input: ArticleInput): Promise<PlannedArticle | null> {
   try {
     const article = (input.telegraphUrl ? await tryArticle(deps.http, input.telegraphUrl) : null) ?? (await tryArticle(deps.http, input.url));
     if (article === null) return null;
@@ -51,12 +65,14 @@ export async function planArticle(deps: ArticleDeps, input: ArticleInput): Promi
       platform: input.platform,
       tz: input.tz,
     });
+    const title = article.title || input.title || new URL(input.url).hostname.replace(/^www\./, '');
+    const lead = leadOf(article.html);
     if (article.textLength < ARTICLE_MIN_CHARS) {
-      return { kind: 'link_only', text: `${header}\n\n${esc(article.title || input.title || '')}\n\n${esc(input.url)}` };
+      return { plan: { kind: 'link_only', text: `${header}\n\n${esc(article.title || input.title || '')}\n\n${esc(input.url)}` }, ivUrl: null, title, lead };
     }
     const ivUrl = input.telegraphUrl ?? (await publishArticle(deps.telegraph ?? telegraphClient, article));
     if (input.telegraphUrl === undefined || input.telegraphUrl === null) deps.onPage?.(ivUrl);
-    return renderArticle(article, ivUrl, header);
+    return { plan: renderArticle(article, ivUrl, header), ivUrl, title, lead };
   } catch (err) {
     log('warn', 'article_failed', { url: input.url, code: isCoded(err) ? err.code : 'unknown' });
     return null;

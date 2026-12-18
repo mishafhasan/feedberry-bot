@@ -8,36 +8,29 @@ import { deleteSubscription, countSubscriptionsForUser, getSourceCard, listSourc
 import { advanceDigest, digestSourceCards, digestSourceCount, digestSourceIndex, digestTimezone, enabledDigestSlots, ensureDigest, ownDigest, setDigestEnabled, setDigestHour, setDigestLang, toggleDigestSource } from '../db/repos/digests.ts';
 import { ensureUser, setLocale, setUserTimezone } from '../db/repos/users.ts';
 import { log } from '../obs/log.ts';
-import type { MediaEngine, MediaItem } from '../media/media-engine.ts';
+import type { MediaEngine } from '../media/media-engine.ts';
 import { type Thumbnailer } from '../media/thumbnail.ts';
 import { Coded, E, isCoded } from '../platform/errors.ts';
 import type { FeedItem, ParsedFeed } from '../platform/feed/native.ts';
-import { fetchThreadsThread, threadText } from '../platform/feed/threads.ts';
-import { fetchYouTubePost, youtubePostId, youtubePoster } from '../platform/feed/youtube-post.ts';
+import { fetchThreadsThread } from '../platform/feed/threads.ts';
 import type { Http } from '../platform/http.ts';
 import { CONTENT_KINDS, filterByContentTypes, parseContentTypes, type ContentKind } from '../platform/content-types.ts';
-import { classifyLink, detectSource, isWebsitePage, linksIn, profileFromAuthor, profileOfPost, sectionOf, slideIndex, type DetectOptions, type LinkMatch, type SourceRef } from '../platform/registry.ts';
+import { classifyLink, detectSource, isWebsitePage, linksIn, profileFromAuthor, profileOfPost, sectionOf, type DetectOptions, type LinkMatch, type SourceRef } from '../platform/registry.ts';
 import { pinOwner } from '../platform/pinterest-pin.ts';
-import { pageMeta } from '../platform/page-text.ts';
 import { youtubeChannelOf } from '../platform/youtube-channel.ts';
-import { xFullText } from '../platform/x-text.ts';
 import { resolveProfile } from '../pipeline/resolve-source.ts';
 import { fetchPageSource, fetchSourceFeed } from '../pipeline/fetch-feed.ts';
 import { addSource, assertWithinSourceLimit } from '../pipeline/dedupe.ts';
-import { ladderFor, mediaSignal, prepareMedia, resolveWithRetry, withPosters } from '../pipeline/prepare-media.ts';
+import { mediaSignal } from '../pipeline/prepare-media.ts';
 import { formatKeywords, effectiveKeywords, passesFilter } from '../pipeline/keyword-filter.ts';
-import { renderDownload } from '../pipeline/render-post.ts';
-import { feedPhotos } from '../pipeline/run.ts';
-import { MEDIA_FROM_FEED } from '../pipeline/classify-media.ts';
-import { type MediaFile, type MessagePlan } from '../render/message-plan.ts';
-import { planArticle } from '../pipeline/article-plan.ts';
+import { detectOptions, prepareDownload } from '../pipeline/download-post.ts';
 import type { TelegraphClient } from '../article/telegraph.ts';
 import { menuLabels, replyMenu } from './reply-menu.ts';
 import { recordDelivery } from '../pipeline/record-delivery.ts';
 import { cleanupWorkDir, workDirFor } from '../pipeline/cleanup.ts';
 import { enqueue, PRIORITY } from '../jobs/queue.ts';
 import { digestSlot, slotAfter } from '../scheduler/slots.ts';
-import { plainText, type TelegramSender } from '../telegram/api.ts';
+import type { TelegramSender } from '../telegram/api.ts';
 import { morePayload } from '../telegram/more.ts';
 import { targetOf } from '../telegram/target.ts';
 import { PREVIEW_TTL_MS, getSession, resetSession, setSession, type LastError, type PendingSource, type S7State } from './session.ts';
@@ -493,7 +486,7 @@ async function engineOwnerOf(link: string, deps: BotDeps): Promise<string | null
 }
 
 /** Stage 1 reads the same settings wherever a link is classified. */
-const detectOpts = (deps: BotDeps): DetectOptions => ({ rsshubBase: deps.cfg.rsshubBase, telegramBeta: deps.cfg.telegramBeta, xProfiles: deps.cfg.xProfiles });
+const detectOpts = (deps: BotDeps): DetectOptions => detectOptions(deps.cfg);
 
 /** The chooser from a pasted post link (`dl:post` / `add:post`). */
 async function choosePost(ctx: Context, deps: BotDeps, userId: number, download: boolean): Promise<void> {
@@ -1078,13 +1071,6 @@ async function stopFilteredDownload(ctx: Context, deps: BotDeps, userId: number,
   return true;
 }
 
-/** The title and lead the article renderer prints, without its source/header or IV-link chrome. */
-function articleFilterText(plan: MessagePlan): string {
-  if (plan.kind !== 'text') return '';
-  const blocks = plainText(plan.text).split('\n\n');
-  return blocks.slice(1, -1).join('\n\n');
-}
-
 async function retry(ctx: Context, deps: BotDeps, userId: number): Promise<void> {
   const last = getSession(userId).error;
   if (last?.kind === 'source') return runResolve(ctx, deps, userId, last.link);
@@ -1120,255 +1106,56 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
     working = (await ctx.reply(checkingView(ref.canonicalUrl, langOf(deps, userId)).text, { parse_mode: 'HTML' })).message_id;
 
     const target = targetOf(chat.tg_chat_id, chat.message_thread_id, chat.type);
+    const dir = workDirFor(`download-${userId}-${Date.now()}`);
+    try {
+      const prepared = await prepareDownload(
+        { http: deps.http, media: deps.media, cfg: deps.cfg, telegraph: deps.telegraph },
+        {
+          link,
+          ref,
+          tz: user.tz,
+          dir,
+          accept: async (text) => !(await stopFilteredDownload(ctx, deps, userId, chat.id, text)),
+        },
+      );
+      if (prepared === null) return;
 
-    // A blog or website arrives as an Instant View article, exactly like a scheduled one.
-    if (websitePage) {
-      const article = await planArticle({ http: deps.http, telegraph: deps.telegraph }, {
-        url: ref.canonicalUrl,
-        title: null,
-        publishedAt: null,
-        // The page names itself (`og:site_name`); the host is the fallback inside planArticle.
-        sourceTitle: null,
-        platform: ref.platform,
-        tz: user.tz,
-      });
-      if (!article) throw new Coded(E.FEED_DOWN, 'article extraction failed');
-      const lang = langOf(deps, userId);
       // A filtered article was already published: publishPage is part of extraction, not delivery.
       // shortcut: a filtered link still writes its Instant View page, upgrade if that cost matters.
-      if (await stopFilteredDownload(ctx, deps, userId, chat.id, articleFilterText(article))) return;
-      const ids = await deps.sender.send(article, target);
-      recordDelivery(deps.db, { postId: null, chatId: chat.id, status: 'sent', parts: ids.length, messageIds: ids.join(','), errorCode: null });
-      log('info', 'download_article', { user: userId, parts: ids.length });
-      const source = await ownerOf(link, deps);
-      setSession(userId, { state: 'idle', mode: undefined, chooser: source === null ? undefined : { link: source, profile: source } });
-      await ctx.reply(downloadDone(lang), { parse_mode: 'HTML', reply_markup: downloadResultKeyboard(lang, source !== null) });
-      return;
-    }
-
-    const dir = workDirFor(`download-${userId}-${Date.now()}`);
-    let engineAuthor: string | null = null;
-    let channel: PagePost['channel'] = null;
-    let plan: MessagePlan;
-    try {
-      // Threads and YouTube render the post itself into the page; cobalt would only see a video.
-      const page = await pageOrNull(ref.platform, deps, ref.canonicalUrl);
-      if (page !== null) {
-        engineAuthor = page.author;
-        channel = page.channel;
-        if (await stopFilteredDownload(ctx, deps, userId, chat.id, page.text)) return;
-        plan = await pagePostDelivery(deps, page, ref.canonicalUrl, dir, ref.platform, user.tz);
-      } else {
-        const resolved = await resolveWithRetry(deps.media, ref.canonicalUrl);
-        // X/Twitter, TikTok and Facebook extractors return media only; the page still names its words.
-        // X's public text surfaces stop at 280, so the full post comes from the mirror when it answers.
-        // One page fetch carries what the extractor did not: the account, the date, the words.
-        const meta = await pageMeta(deps.http, ref.canonicalUrl);
-        // A video page is too heavy for the page budget; oEmbed names its channel in a fraction of it.
-        channel = await youtubeChannelOf(deps.http, ref.canonicalUrl);
-        const engineText = resolved?.title?.trim() || null;
-        engineAuthor = resolved?.artist?.trim() || null;
-        // The page names the account as it prints it; then the extractor, then the account the link names.
-        const owner = profileOfPost(ref.canonicalUrl) ?? (meta.url === null ? null : profileOfPost(meta.url));
-        // The post's own item in the account's feed is read only when it can add something: a date the
-        // page and the engine both lack, or the media a walled extractor could not hand over (ADR-030).
-        const resolvedAt = resolved?.publishedAt ?? null;
-        const resolvedItems = resolved?.items ?? [];
-        const missingMedia = resolvedItems.length === 0;
-        // A listed platform's extractor answers at most one `og:image` where the feed has the album,
-        // so its feed is worth the request whenever it could add a picture (ADR-032).
-        const thinMedia = MEDIA_FROM_FEED.has(ref.platform) && resolvedItems.length <= 1;
-        const own = resolvedAt !== null && meta.publishedAt !== null && !missingMedia && !thinMedia
-          ? null
-          : await feedItemOf(deps, ref, engineAuthor ?? (owner === null ? null : nameOf(owner)));
-        // RSSHub keeps the caption's paragraphs; the page card also embeds it, with the same breaks.
-        const translatedText = ref.platform === 'x' && resolved?.translated === true ? engineText : null;
-        const text = translatedText ?? (ref.platform === 'x' ? await xFullText(deps.http, ref.canonicalUrl) : null) ?? engineText ?? own?.item.summary ?? (ref.platform === 'instagram' ? meta.caption : null) ?? meta.text;
-        // The feed's own photos are the media when the extractor is walled or thin, exactly as the
-        // schedule decides it; a clip the extractor did find is never replaced (R14).
-        const fromFeed = MEDIA_FROM_FEED.has(ref.platform) ? feedPhotos(own?.item.media ?? []) : [];
-        const engineClip = resolvedItems.some((item) => item.kind === 'video' || item.kind === 'animation');
-        const album = !engineClip && fromFeed.length > resolvedItems.length ? fromFeed : resolvedItems;
-        // `?img_index=N` names one slide of an album (1-based): ship that picture, not the set.
-        const named = slideIndex(link);
-        const items = named !== null && album[named] !== undefined ? [album[named]] : album;
-        // The page states the date first, the extractor second; the account's own feed last, because a
-        // datacenter IP can lose the page and not every extractor carries a date (§5.4).
-        const publishedAt = meta.publishedAt ?? resolvedAt ?? own?.item.publishedAt ?? null;
-        // The account's own title is what the schedule prints above the same post; a bare handle is
-        // the last resort, because the paste door never fetched that account. It only replaces the
-        // extractor's name when the feed is what supplied the media.
-        const account = missingMedia ? own?.account ?? null : null;
-        const source = meta.name ?? account ?? engineAuthor ?? (owner !== null ? nameOf(owner) : text === null ? null : hostOf(ref.canonicalUrl));
-        if (await stopFilteredDownload(ctx, deps, userId, chat.id, text ?? '')) return;
-        const files = await prepareMedia(deps.media, items, dir, {
-          maxMb: deps.cfg.limits.maxDownloadMb,
-          ladderUrl: ladderFor(ref.platform, ref.canonicalUrl),
-          // A post's picture keeps its own pixels; Telegram would shrink it as a photo.
-          keepPhotoPixels: true,
-          // The page was already read for its name and date: its poster is free (ADR-027).
-          poster: async () => meta.image,
-          // Instagram's post card is the post's own picture, even when RSSHub times out (ADR-031).
-          posterIsPostMedia: ref.platform === 'instagram',
-        });
-        // ADR-023: one rich message carries the whole post; a video too big to upload keeps its link.
-        plan = renderDownload(files, { title: text, artist: source, publishedAt, platform: ref.platform, tz: user.tz }, ref.canonicalUrl);
+      if (prepared.kind === 'article') {
+        const ids = await deps.sender.send(prepared.plan, target);
+        recordDelivery(deps.db, { postId: null, chatId: chat.id, status: 'sent', parts: ids.length, messageIds: ids.join(','), errorCode: null });
+        log('info', 'download_article', { user: userId, parts: ids.length });
+        const source = await ownerOf(link, deps);
+        const lang = langOf(deps, userId);
+        setSession(userId, { state: 'idle', mode: undefined, chooser: source === null ? undefined : { link: source, profile: source } });
+        await ctx.reply(downloadDone(lang), { parse_mode: 'HTML', reply_markup: downloadResultKeyboard(lang, source !== null) });
+        return;
       }
-      const ids = await deps.sender.send(plan, target);
+
+      const ids = await deps.sender.send(prepared.plan, target);
       recordDelivery(deps.db, { postId: null, chatId: chat.id, status: 'sent', parts: ids.length, messageIds: ids.join(','), errorCode: null });
       log('info', 'download_done', { user: userId, parts: ids.length });
+
+      // A bare post link does not name its account; the page, the engine or the link itself does.
+      const lang = langOf(deps, userId);
+      const named = prepared.channel?.url ?? (prepared.engineAuthor === null ? null : profileFromAuthor(ref.platform, prepared.engineAuthor));
+      const profile = named ?? (await ownerOf(link, deps));
+      // A channel without a handle (a topic channel) prints the plain button, never a fake @name.
+      const handle = prepared.channel !== null ? prepared.channel.handle : named === null ? null : prepared.engineAuthor;
+      setSession(userId, { state: 'idle', mode: undefined, chooser: profile === null ? undefined : { link: profile, profile } });
+      await ctx.reply(downloadDone(lang), {
+        parse_mode: 'HTML',
+        reply_markup: downloadResultKeyboard(lang, profile !== null, handle),
+      });
     } finally {
       await cleanupWorkDir(dir);
     }
-    // A bare post link does not name its account; the page, the engine or the link itself does.
-    const lang = langOf(deps, userId);
-    const named = channel?.url ?? (engineAuthor === null ? null : profileFromAuthor(ref.platform, engineAuthor));
-    const profile = named ?? (await ownerOf(link, deps));
-    // A channel without a handle (a topic channel) prints the plain button, never a fake @name.
-    const handle = channel !== null ? channel.handle : named === null ? null : engineAuthor;
-    setSession(userId, { state: 'idle', mode: undefined, chooser: profile === null ? undefined : { link: profile, profile } });
-    await ctx.reply(downloadDone(lang), {
-      parse_mode: 'HTML',
-      reply_markup: downloadResultKeyboard(lang, profile !== null, handle),
-    });
   } catch (err) {
     await showError(ctx, deps, userId, err, { kind: 'download', link });
   } finally {
     if (working !== undefined && chatId !== undefined) await ctx.api.deleteMessage(chatId, working).catch(() => {});
   }
-}
-
-/** The item that is the same post, by the id its URL spells rather than the text a feed prints. */
-function samePost(link: string, deps: BotDeps, externalId: string): boolean {
-  try {
-    return detectSource(link, detectOpts(deps)).externalId === externalId;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The post's own item in the account's feed, with the account title the feed carries: RSSHub reads
- * the account a datacenter IP cannot, and the item carries the media, the date and that name. No
- * match means nothing, never a guess.
- */
-async function feedItemOf(deps: BotDeps, ref: SourceRef, author: string | null): Promise<{ item: FeedItem; account: string | null } | null> {
-  const profile = author === null ? null : profileFromAuthor(ref.platform, author);
-  if (profile === null) return null;
-  try {
-    const feed = await fetchSourceFeed(deps.http, detectSource(profile, detectOpts(deps)), null, deps.cfg.rsshubBase);
-    const item = feed.items.find((candidate) => samePost(candidate.link, deps, ref.externalId));
-    return item === undefined ? null : { item, account: feed.title };
-  } catch {
-    return null;
-  }
-}
-
-/** What a page-rendered post hands the renderer: who wrote it, its words, and what to download. */
-interface PagePost {
-  author: string | null;
-  /** The name the account prints; a handle alone is not what a header shows. */
-  name: string | null;
-  publishedAt: number | null;
-  /** The account to offer as a source; only a page that names its channel can. */
-  channel: { url: string; handle: string | null } | null;
-  text: string;
-  items: MediaItem[];
-  /** Media the page only links (a community post's attached video): no bytes, just its direct URL. */
-  links?: MediaFile[];
-}
-
-/**
- * Threads and YouTube render the post itself into the page. Threads keeps cobalt behind it; a
- * community post has no cobalt extractor, so a YouTube failure is surfaced instead of retried.
- */
-async function pageOrNull(platform: string, deps: BotDeps, url: string): Promise<PagePost | null> {
-  if (platform === 'threads') return threadsPage(deps, url);
-  if (platform === 'youtube') return youtubePage(deps, url);
-  // cobalt has no Snapchat extractor, so the page itself is the only door.
-  if (platform === 'snapchat') return snapchatPage(deps, url);
-  return null;
-}
-
-async function threadsPage(deps: BotDeps, url: string): Promise<PagePost | null> {
-  try {
-    const thread = await fetchThreadsThread(deps.http, url);
-    return {
-      author: thread.author,
-      name: thread.name,
-      publishedAt: thread.posts[0]?.publishedAt ?? null,
-      channel: null,
-      text: threadText(thread),
-      items: thread.posts.flatMap((post) => post.media.map((media) => ({ kind: media.type, url: media.url, picker: false }))),
-    };
-  } catch (err) {
-    return pageFallback(err, 'threads', url);
-  }
-}
-
-async function youtubePage(deps: BotDeps, url: string): Promise<PagePost | null> {
-  // Only a community post lives in its own page. A video, a Short or a live stream is cobalt's job,
-  // and sending it here made every YouTube download fail as "not a supported source".
-  if (youtubePostId(url) === null) return null;
-  // cobalt has no extractor for a community post, so a failure here is the honest answer: a
-  // fallback would only turn "this post is gone" into "couldn't extract media".
-  const post = await fetchYouTubePost(deps.http, url);
-  return {
-    author: post.author,
-    name: null,
-    publishedAt: post.publishedAt,
-    channel: post.channel,
-    text: post.text,
-    items: post.media.map((photo) => ({ kind: 'photo' as const, url: photo, picker: false })),
-    // The clip is a YouTube page, not a file cobalt can fetch: it ships as its labelled link,
-    // with the poster YouTube states for that id (ADR-027).
-    links: post.videos.map((video) => {
-      const poster = youtubePoster(video);
-      return { path: '', kind: 'video' as const, size: 0, url: video, ...(poster === null ? {} : { poster }) };
-    }),
-  };
-}
-
-/** Snapchat's spotlight page carries the clip, the words and the date in its head. */
-async function snapchatPage(deps: BotDeps, url: string): Promise<PagePost> {
-  const meta = await pageMeta(deps.http, url);
-  // A page that names neither words nor a clip is the same dead end cobalt reports.
-  if (meta.text === null && meta.video === null) throw new Coded(E.NO_MEDIA, 'snapchat page carried no post');
-  return {
-    author: null,
-    name: meta.name,
-    publishedAt: meta.publishedAt,
-    channel: null,
-    text: meta.text ?? '',
-    items: meta.video === null ? [] : [{ kind: 'video' as const, url: meta.video, picker: false }],
-  };
-}
-
-/** Any page-side refusal or outage still has cobalt behind it, exactly as before the adapter. */
-function pageFallback(err: unknown, adapter: string, url: string): null {
-  if (isCoded(err) && err.code !== E.LINK_INVALID) {
-    log('warn', `${adapter}_fallback`, { url, error: err.code });
-    return null;
-  }
-  throw err;
-}
-
-/** One rich message for a post the page itself carried: its words and its media (ADR-023). */
-async function pagePostDelivery(deps: BotDeps, post: PagePost, link: string, dir: string, platform: string, tz: string): Promise<MessagePlan> {
-  // The account names the source; an unnamed one falls back to the host, so the text stays the body.
-  const source = post.name ?? post.author ?? hostOf(link);
-  // ADR-027/028: the poster the schedule reads for an oversized clip, so both doors pick the same one.
-  const poster = async (): Promise<string | null> => (await pageMeta(deps.http, link)).image;
-  let files: MediaFile[] = [];
-  try {
-    files = await prepareMedia(deps.media, post.items, dir, { maxMb: deps.cfg.limits.maxDownloadMb, poster, keepPhotoPixels: true });
-  } catch (err) {
-    // Over the size cap the post still ships its words; the media is the part that is lost.
-    log('warn', 'page_media_failed', { code: isCoded(err) ? err.code : 'unknown' });
-  }
-  // A page post's link-only clip is built outside stage 5, so its poster is added here too (ADR-027).
-  const media = [...files, ...(post.links ?? [])];
-  return renderDownload([...media, ...(await withPosters(deps.media, media, dir, { poster }))], { title: post.text === '' ? null : post.text, artist: source, publishedAt: post.publishedAt, platform, tz }, link);
 }
 
 /** ADR-024: replace a truncated post with its full body, same message, media kept by file_id. */
@@ -1595,16 +1382,6 @@ const refOf = (pending: PendingSource): SourceRef => ({
 });
 
 const idOf = (data: string, prefix: string): number => Number(data.slice(prefix.length));
-
-/** A header label for a post nobody signed: the site itself is the least invented name. */
-const hostOf = (url: string): string => new URL(url).hostname.replace(/^www\./, '');
-
-/** `@account` for a profile URL, the site itself for an origin: what a caption can promise. */
-function nameOf(profileUrl: string): string {
-  const segment = new URL(profileUrl).pathname.split('/').filter(Boolean).pop();
-  // A numeric Facebook page id reads better as its host than as a fake handle.
-  return segment === undefined || /^\d+$/.test(segment) ? hostOf(profileUrl) : `@${decodeURIComponent(segment).replace(/^@/, '')}`;
-}
 
 /** Screens replace the current message so the chat does not fill with drafts. */
 async function paint(ctx: Context, view: View): Promise<void> {
