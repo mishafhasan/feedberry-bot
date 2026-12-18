@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -433,6 +433,91 @@ test('inline: after timeout, partial downloaded files are never uploaded', async
     assert.equal(answers.length, 1, 'the deadline still answers once');
     assert.equal(api.calls.filter((call) => call.method === 'sendPhoto' || call.method === 'sendMediaGroup').length, 0, 'partial files are never uploaded');
     assert.equal(api.calls.filter((call) => call.method === 'deleteMessage').length, 0);
+  } finally {
+    db.close();
+    await api.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('inline: a media post too large to upload falls back to an article with the labelled clip link', async () => {
+  const api = await fakeBotApi();
+  const dir = mkdtempSync(join(tmpdir(), 'feedberry-inline-oversize-'));
+  const db = openDb(join(dir, 'bot.db'));
+  allowUser(db, 712);
+  const huge: MediaEngine = {
+    async resolve() {
+      return { items: [{ kind: 'video', url: 'https://cdn.test/big.mp4', picker: false }], title: 'A huge clip', artist: 'cristiano' };
+    },
+    async size() {
+      return 51 * 1024 * 1024;
+    },
+    async download() {
+      throw new Error('an oversized clip must not be downloaded');
+    },
+  };
+
+  try {
+    const bot = createBot({ cfg: cfgFor(), db, apiRoot: api.apiRoot, http: noFetch, media: huge });
+    await bot.init();
+    await bot.handleUpdate(inlineQueryUpdate(1, 712, 'https://www.instagram.com/p/BIG/'));
+
+    const answer = await inlineAnswer(api, 'iq1');
+    assert.equal(answer.results.length, 1);
+    const result = answer.results[0];
+    assert.equal(result?.type, 'article');
+    const content = result?.input_message_content as { message_text: string; link_preview_options: { url: string } };
+    assert.match(content.message_text, /A huge clip/);
+    assert.match(content.message_text, /🎬 <a href="https:\/\/cdn\.test\/big\.mp4">Video 1<\/a>/);
+    assert.equal(content.link_preview_options.url, 'https://instagram.com/p/BIG');
+    assert.equal(api.calls.filter((call) => call.method === 'sendVideo' || call.method === 'sendPhoto' || call.method === 'sendMediaGroup').length, 0, 'nothing is uploaded for an oversized clip');
+  } finally {
+    db.close();
+    await api.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('inline: a YouTube community post uses the page adapter and returns its photo', async () => {
+  const api = await fakeBotApi();
+  const dir = mkdtempSync(join(tmpdir(), 'feedberry-inline-youtube-post-'));
+  const db = openDb(join(dir, 'bot.db'));
+  allowUser(db, 713);
+  const fixture = readFileSync(fileURLToPath(new URL('../fixtures/youtube/post-image.html', import.meta.url)), 'utf8');
+  const seen: string[] = [];
+  const http: Http = async (url) => {
+    seen.push(url);
+    if (new URL(url).hostname.endsWith('youtube.com')) return { status: 200, url, contentType: 'text/html; charset=utf-8', body: fixture };
+    throw new Error(`unexpected fetch ${url}`);
+  };
+  let resolves = 0;
+  const engine: MediaEngine = {
+    async resolve() {
+      resolves++;
+      return { items: [], title: 'cobalt fallback', artist: null };
+    },
+    async download(_item, workDir) {
+      mkdirSync(workDir, { recursive: true });
+      const path = join(workDir, 'photo.jpg');
+      copyFileSync(PHOTO, path);
+      return path;
+    },
+  };
+
+  try {
+    const bot = createBot({ cfg: cfgFor(), db, apiRoot: api.apiRoot, http, media: engine });
+    await bot.init();
+    await bot.handleUpdate(inlineQueryUpdate(1, 713, 'https://www.youtube.com/post/UgkxGuBM_v4CJugE7V-Dns33VhSMVB0_UL_F'));
+
+    const answer = await inlineAnswer(api, 'iq1');
+    assert.equal(answer.results.length, 1);
+    const result = answer.results[0];
+    assert.equal(result?.type, 'photo');
+    assert.match(String(result?.photo_file_id), /^fid-photo-\d+$/);
+    assert.match(String(result?.caption), /Ceylon Focus News/);
+    assert.match(String(result?.caption), /உலகெங்கிலும்/);
+    assert.equal(resolves, 0, 'cobalt is never asked for a community post');
+    assert.ok(seen.length >= 1, 'the community post page is fetched');
   } finally {
     db.close();
     await api.close();
