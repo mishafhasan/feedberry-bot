@@ -1,10 +1,10 @@
 import { rm, stat } from 'node:fs/promises';
 import type { MediaEngine, MediaItem, ResolvedMedia } from '../media/media-engine.ts';
-import { probeDimensions, telegramDownscales, telegramPhotoFits, type ImageDimensions } from '../media/video-probe.ts';
+import { probeDimensions, repairPhoto, telegramPhotoFits } from '../media/video-probe.ts';
 import { log } from '../obs/log.ts';
 import { Coded, E, isCoded } from '../platform/errors.ts';
 import type { MediaFile } from '../render/message-plan.ts';
-import { MAX_UPLOAD_BYTES, overCeiling } from '../render/video.ts';
+import { MAX_PHOTO_BYTES, MAX_UPLOAD_BYTES, overCeiling } from '../render/video.ts';
 
 export interface MediaFailure {
   index: number;
@@ -23,11 +23,6 @@ export interface PrepareOptions {
   ladderUrl?: string;
   /** ADR-022: an RSS album keeps the bytes of an oversized clip, because its stand-in frame is cut from them. */
   keepOversizedVideo?: boolean;
-  /**
-   * A social post keeps a picture's own pixels: a photo Telegram would shrink ships as a document.
-   * The RSS/blog album is untouched — its pictures stay inline photos.
-   */
-  keepPhotoPixels?: boolean;
   /**
    * ADR-027/031, called when a clip ends up link-only or no photo survived: the page's own
    * `og:image`. One page fetch on either rare path, never on the common inline one.
@@ -170,8 +165,7 @@ async function posterFile(engine: MediaEngine, url: string, dir: string, signal:
   try {
     const path = await engine.download({ kind: 'photo', url, picker: false }, dir, signal);
     const size = (await stat(path)).size;
-    await photoDimensions(path);
-    return { path, kind: 'photo', size, url };
+    return await preparePhoto(path, size, url, signal);
   } catch (err) {
     log('warn', 'poster_failed', { code: isCoded(err) ? err.code : 'unknown', cause: err instanceof Error ? err.message : String(err) });
     return null;
@@ -183,23 +177,30 @@ async function saved(engine: MediaEngine, item: MediaItem, dir: string, options:
   const path = await engine.download(item, dir, options.signal);
   const size = (await stat(path)).size;
   if (item.kind !== 'photo') return { path, kind: item.kind, size, url: item.url };
-  const dimensions = await photoDimensions(path);
-  // Telegram re-encodes every photo down to 2560 px; a social post keeps its pixels as a file instead.
-  const keep = options.keepPhotoPixels === true && dimensions !== null && telegramDownscales(dimensions);
-  return { path, kind: keep ? 'document' : 'photo', size, url: item.url };
+  return preparePhoto(path, size, item.url, options.signal);
 }
 
-/**
- * The dimensions a photo carries, or a refusal: Telegram rejects the whole rich message when one
- * photo exceeds its dimension limits.
- */
-async function photoDimensions(path: string): Promise<ImageDimensions | null> {
+/** Byte size alone selects documents; repair geometry only when Telegram cannot accept it. */
+async function preparePhoto(path: string, size: number, url: string, signal: AbortSignal): Promise<MediaFile> {
+  if (size > MAX_PHOTO_BYTES) return { path, kind: 'document', size, url };
   const dimensions = await probeDimensions(path);
   if (dimensions !== null && !telegramPhotoFits(dimensions)) {
+    const output = `${path}.telegram.jpg`;
+    try {
+      await repairPhoto(path, output, dimensions, signal);
+      const repaired = await probeDimensions(output);
+      const bytes = (await stat(output)).size;
+      if (repaired !== null && telegramPhotoFits(repaired) && bytes > 0 && bytes <= MAX_PHOTO_BYTES) {
+        return { path: output, kind: 'photo', size: bytes, url };
+      }
+    } catch (err) {
+      log('warn', 'photo_repair_failed', { cause: err instanceof Error ? err.message : String(err) });
+    }
+    await rm(output, { force: true });
     await rm(path, { force: true });
-    throw new Coded(E.TOO_LARGE, `photo dimensions ${dimensions.width}x${dimensions.height}`);
+    throw new Coded(E.NO_MEDIA, `photo dimensions ${dimensions.width}x${dimensions.height} could not be repaired`);
   }
-  return dimensions;
+  return { path, kind: 'photo', size, url };
 }
 
 /**

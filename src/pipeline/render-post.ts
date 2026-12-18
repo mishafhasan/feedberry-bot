@@ -41,7 +41,7 @@ export function renderPost(post: PostRow, kind: PostKind, files: MediaFile[], ex
     case 'animation':
     case 'audio': {
       const file = files[0];
-      return file ? { kind, file: file.path, caption } : { kind: 'text', text: clampMessage(caption) };
+      return file && !unsendable(file) ? { kind: kind === 'photo' && file.kind === 'document' ? 'document' : kind, file: file.path, caption } : { kind: 'text', text: clampMessage(caption) };
     }
     case 'video': {
       const file = files[0];
