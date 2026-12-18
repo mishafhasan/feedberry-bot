@@ -24,7 +24,7 @@ import { unsendable, withVideoLinks } from '../render/video.ts';
 import type { UploadedScratch } from '../telegram/api.ts';
 import type { BotDeps } from './callbacks.ts';
 import { langFor, t, type Lang, type TextKey } from './i18n/index.ts';
-import { allowCallback } from './quotas.ts';
+import { allowInline } from './quotas.ts';
 import { errorText } from './texts.ts';
 
 /** Telegram rejects answerInlineQuery after ~10s (QUERY_ID_INVALID); answer before that. */
@@ -43,6 +43,7 @@ type InlineOutcome =
 export function inlineUploads(files: MediaFile[]): Array<{ path: string; kind: MediaKind }> {
   return files
     .filter((file) => file.path !== '' && !unsendable(file))
+    // shortcut: carousels past 10 media return the first 10, upgrade if a source needs more.
     .slice(0, MAX_INLINE_MEDIA)
     .map((file) => ({
       path: file.path,
@@ -164,8 +165,8 @@ export async function handleInlineQuery(ctx: Context, deps: BotDeps, budgetMs = 
   }
   const canonical = ref.canonicalUrl;
 
-  // §12.4: one preparation per callback window; repeated inline queries are answered by caching.
-  if (!allowCallback(userId, deps.cfg.limits.callbackIntervalMs)) return notice(ctx, lang, 'inline.slowDown');
+  // §12.4: one preparation per window; repeated inline queries are answered by caching.
+  if (!allowInline(userId, deps.cfg.limits.callbackIntervalMs)) return notice(ctx, lang, 'inline.slowDown');
   if (countDownloadsSince(deps.db, user.id, Date.now() - 24 * 60 * 60 * 1000) >= deps.cfg.limits.maxDownloadsPerDay) {
     return notice(ctx, lang, 'inline.limit');
   }
@@ -188,6 +189,8 @@ export async function handleInlineQuery(ctx: Context, deps: BotDeps, budgetMs = 
         accept: (text) => passesFilter({ title: text, summary: null }, effectiveKeywords(null, user.default_keywords)),
       },
     );
+    // A timeout can abort media mid-download; prepareMedia then answers its partial files, so stop before uploading them.
+    if (controller.signal.aborted) return { status: 'timeout' };
     state.prepared = result;
     if (result === null) return { status: 'filtered' };
     if (result.kind === 'article') return { status: 'ok', results: [preparedArticleResult(result, canonical, lang)] };
@@ -224,6 +227,7 @@ export async function handleInlineQuery(ctx: Context, deps: BotDeps, budgetMs = 
     if (outcome.status === 'timeout') {
       controller.abort();
       void work.catch((err: unknown) => log('warn', 'inline_work_failed', { user: userId, cause: err instanceof Error ? err.message : String(err) }));
+      recordDelivery(deps.db, { postId: null, chatId: chat.id, status: 'failed', parts: 0, messageIds: null, errorCode: 'timeout' });
       const ready = state.prepared;
       const fallback = ready === null
         ? linkFallbackResult(canonical, lang, t(lang, 'inline.timeoutNote'))
@@ -247,6 +251,7 @@ export async function handleInlineQuery(ctx: Context, deps: BotDeps, budgetMs = 
     controller.abort();
     const code: ErrorCode = isCoded(err) ? err.code : E.TG_UNKNOWN;
     log('warn', 'inline_failed', { user: userId, code, cause: err instanceof Error ? err.message : String(err) });
+    recordDelivery(deps.db, { postId: null, chatId: chat.id, status: 'failed', parts: 0, messageIds: null, errorCode: code });
     const description = errorText(code, code === E.DOWNLOAD_LIMIT ? deps.cfg.limits.maxDownloadsPerDay : undefined, lang);
     return answer(ctx, [linkFallbackResult(canonical, lang, description)], { cacheTime: 0, button: { text: t(lang, 'inline.open'), startParameter: START_PARAM } });
   }

@@ -90,6 +90,7 @@ export async function prepareDownload(deps: DownloadDeps, input: DownloadInput):
       tz,
     });
     if (!article) throw new Coded(E.FEED_DOWN, 'article extraction failed');
+    if (input.signal?.aborted) return null;
     if (input.accept && !(await input.accept(articleFilterText(article.plan)))) return null;
     return { kind: 'article', ...article };
   }
@@ -97,6 +98,7 @@ export async function prepareDownload(deps: DownloadDeps, input: DownloadInput):
   // Threads and YouTube render the post itself into the page; cobalt would only see a video.
   const page = await pageOrNull(ref.platform, deps, ref.canonicalUrl);
   if (page !== null) {
+    if (input.signal?.aborted) return null;
     if (input.accept && !(await input.accept(page.text))) return null;
     return pagePost(deps, page, ref.canonicalUrl, input.dir, ref.platform, tz, input.signal);
   }
@@ -112,13 +114,17 @@ export function articleFilterText(plan: MessagePlan): string {
 }
 
 async function enginePost(deps: DownloadDeps, input: DownloadInput, ref: SourceRef): Promise<PreparedPost | null> {
+  if (input.signal?.aborted) return null;
   const resolved = await resolveWithRetry(deps.media, ref.canonicalUrl, input.signal);
+  if (input.signal?.aborted) return null;
   // X/Twitter, TikTok and Facebook extractors return media only; the page still names its words.
   // X's public text surfaces stop at 280, so the full post comes from the mirror when it answers.
   // One page fetch carries what the extractor did not: the account, the date, the words.
   const meta = await pageMeta(deps.http, ref.canonicalUrl);
+  if (input.signal?.aborted) return null;
   // A video page is too heavy for the page budget; oEmbed names its channel in a fraction of it.
   const channel = await youtubeChannelOf(deps.http, ref.canonicalUrl);
+  if (input.signal?.aborted) return null;
   const engineText = resolved?.title?.trim() || null;
   const engineAuthor = resolved?.artist?.trim() || null;
   // The page names the account as it prints it; then the extractor, then the account the link names.
@@ -153,6 +159,7 @@ async function enginePost(deps: DownloadDeps, input: DownloadInput, ref: SourceR
   // extractor's name when the feed is what supplied the media.
   const account = missingMedia ? own?.account ?? null : null;
   const source = meta.name ?? account ?? engineAuthor ?? (owner !== null ? nameOf(owner) : text === null ? null : hostOf(ref.canonicalUrl));
+  if (input.signal?.aborted) return null;
   if (input.accept && !(await input.accept(text ?? ''))) return null;
   const files = await prepareMedia(deps.media, items, input.dir, {
     maxMb: deps.cfg.limits.maxDownloadMb,

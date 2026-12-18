@@ -16,7 +16,7 @@ import type { MediaEngine, MediaItem } from '../../src/media/media-engine.ts';
 import { Coded, E } from '../../src/platform/errors.ts';
 import type { Http } from '../../src/platform/http.ts';
 import { TelegramSender } from '../../src/telegram/api.ts';
-import { fakeBotApi, inlineQueryUpdate } from '../fake-api.ts';
+import { fakeBotApi, inlineQueryUpdate, type FakeApi } from '../fake-api.ts';
 import { allowUser } from '../seed.ts';
 
 const TOKEN = '123456:AAHfakeTokenForTestsOnly_1234567890abc';
@@ -62,6 +62,16 @@ const answerOf = (call: { body: Record<string, any> } | undefined): { results: A
   inline_query_id: call?.body.inline_query_id,
 });
 
+/** The handler runs detached from the update loop, so tests wait for its answer by query id. */
+async function inlineAnswer(api: FakeApi, queryId: string) {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const call = api.calls.find((candidate) => candidate.method === 'answerInlineQuery' && candidate.body.inline_query_id === queryId);
+    if (call) return answerOf(call);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`no inline answer for ${queryId}`);
+}
+
 test('inline: a photo post uploads a scratch copy and answers with a cached photo result', async () => {
   const api = await fakeBotApi();
   const dir = mkdtempSync(join(tmpdir(), 'feedberry-inline-photo-'));
@@ -74,7 +84,7 @@ test('inline: a photo post uploads a scratch copy and answers with a cached phot
     await bot.init();
     await bot.handleUpdate(inlineQueryUpdate(1, 701, 'https://www.instagram.com/p/C1/'));
 
-    const answer = answerOf(api.last('answerInlineQuery'));
+    const answer = await inlineAnswer(api, 'iq1');
     assert.equal(answer.inline_query_id, 'iq1');
     assert.equal(answer.is_personal, true);
     assert.equal(answer.results.length, 1);
@@ -113,7 +123,7 @@ test('inline: a photo carousel uploads as one media group and returns one cached
     await bot.init();
     await bot.handleUpdate(inlineQueryUpdate(1, 702, 'https://www.instagram.com/p/CAR/'));
 
-    const answer = answerOf(api.last('answerInlineQuery'));
+    const answer = await inlineAnswer(api, 'iq1');
     assert.deepEqual(answer.results.map((result) => result.type), ['photo', 'photo']);
     assert.deepEqual(answer.results.map((result) => result.id), ['m0', 'm1']);
     assert.equal(new Set(answer.results.map((result) => result.photo_file_id)).size, 2, 'each slide keeps its own file_id');
@@ -146,7 +156,7 @@ test('inline: a website page returns an article result previewing its Telegraph 
     await bot.init();
     await bot.handleUpdate(inlineQueryUpdate(1, 703, 'https://blog.example.test/story'));
 
-    const answer = answerOf(api.last('answerInlineQuery'));
+    const answer = await inlineAnswer(api, 'iq1');
     assert.equal(answer.results.length, 1);
     const result = answer.results[0];
     assert.equal(result?.type, 'article');
@@ -179,7 +189,7 @@ test('inline: a words-only post returns a text article result with its link prev
     await bot.init();
     await bot.handleUpdate(inlineQueryUpdate(1, 704, 'https://www.tumblr.com/jacobwren/802858401532116992?source=share'));
 
-    const answer = answerOf(api.last('answerInlineQuery'));
+    const answer = await inlineAnswer(api, 'iq1');
     assert.equal(answer.results.length, 1);
     const result = answer.results[0];
     assert.equal(result?.type, 'article');
@@ -208,18 +218,18 @@ test('inline: empty, profile and login-gated links answer with empty results and
     await bot.init();
 
     await bot.handleUpdate(inlineQueryUpdate(1, 705, ''));
-    let answer = answerOf(api.last('answerInlineQuery'));
+    let answer = await inlineAnswer(api, 'iq1');
     assert.equal(answer.results.length, 0);
     assert.equal(answer.button.text, 'Paste a post link after @FeedBerryBot');
     assert.equal(answer.button.start_parameter, 'inline');
 
     await bot.handleUpdate(inlineQueryUpdate(2, 705, 'https://www.instagram.com/cristiano/'));
-    answer = answerOf(api.last('answerInlineQuery'));
+    answer = await inlineAnswer(api, 'iq2');
     assert.equal(answer.results.length, 0);
     assert.equal(answer.button.text, 'Send a post link, not a profile');
 
     await bot.handleUpdate(inlineQueryUpdate(3, 705, 'https://www.instagram.com/stories/cristiano/123/'));
-    answer = answerOf(api.last('answerInlineQuery'));
+    answer = await inlineAnswer(api, 'iq3');
     assert.equal(answer.results.length, 0);
     assert.equal(answer.button.text, 'Login required — open FeedBerry');
   } finally {
@@ -240,7 +250,7 @@ test('inline: a denied user gets a button to the bot and one access request is r
     await bot.handleUpdate(inlineQueryUpdate(1, 706, 'https://www.instagram.com/p/C1/'));
     await bot.handleUpdate(inlineQueryUpdate(2, 706, 'https://www.instagram.com/p/C2/'));
 
-    const answer = answerOf(api.last('answerInlineQuery'));
+    const answer = await inlineAnswer(api, 'iq2');
     assert.equal(answer.results.length, 0);
     assert.equal(answer.button.text, 'Open FeedBerry');
     assert.equal(answer.button.start_parameter, 'inline');
@@ -253,7 +263,7 @@ test('inline: a denied user gets a button to the bot and one access request is r
   }
 });
 
-test('inline: downloads share MAX_DOWNLOADS_PER_DAY and the per-user callback throttle', async () => {
+test('inline: downloads share MAX_DOWNLOADS_PER_DAY and have their own per-user throttle', async () => {
   const api = await fakeBotApi();
   const dir = mkdtempSync(join(tmpdir(), 'feedberry-inline-quota-'));
   const db = openDb(join(dir, 'bot.db'));
@@ -268,9 +278,9 @@ test('inline: downloads share MAX_DOWNLOADS_PER_DAY and the per-user callback th
     const bot = createBot({ cfg: cfgFor({ MAX_DOWNLOADS_PER_DAY: '1' }), db, apiRoot: api.apiRoot, http: noFetch, media: engine });
     await bot.init();
     await bot.handleUpdate(inlineQueryUpdate(1, 707, 'https://www.instagram.com/p/C1/'));
-    assert.equal(answerOf(api.last('answerInlineQuery')).results.length, 1);
+    assert.equal((await inlineAnswer(api, 'iq1')).results.length, 1);
     await bot.handleUpdate(inlineQueryUpdate(2, 707, 'https://www.instagram.com/p/C2/'));
-    const capped = answerOf(api.last('answerInlineQuery'));
+    const capped = await inlineAnswer(api, 'iq2');
     assert.equal(capped.results.length, 0);
     assert.equal(capped.button.text, 'Daily download limit reached');
     assert.equal(api.calls.filter((call) => call.method === 'sendPhoto').length, 1, 'the second query never uploads');
@@ -279,9 +289,9 @@ test('inline: downloads share MAX_DOWNLOADS_PER_DAY and the per-user callback th
     const throttledBot = createBot({ cfg: cfgFor({ CALLBACK_INTERVAL_MS: '10000' }), db, apiRoot: api.apiRoot, http: noFetch, media: engine });
     await throttledBot.init();
     await throttledBot.handleUpdate(inlineQueryUpdate(3, 708, 'https://www.instagram.com/p/C1/'));
-    assert.equal(answerOf(api.last('answerInlineQuery')).results.length, 1);
+    assert.equal((await inlineAnswer(api, 'iq3')).results.length, 1);
     await throttledBot.handleUpdate(inlineQueryUpdate(4, 708, 'https://www.instagram.com/p/C2/'));
-    const throttled = answerOf(api.last('answerInlineQuery'));
+    const throttled = await inlineAnswer(api, 'iq4');
     assert.equal(throttled.results.length, 0);
     assert.equal(throttled.button.text, 'Slow down a moment — try again');
   } finally {
@@ -303,7 +313,7 @@ test('inline: a failed upload falls back to the post text and link', async () =>
     await bot.init();
     await bot.handleUpdate(inlineQueryUpdate(1, 710, 'https://www.instagram.com/p/C1/'));
 
-    const answer = answerOf(api.last('answerInlineQuery'));
+    const answer = await inlineAnswer(api, 'iq1');
     assert.equal(answer.results.length, 1);
     const result = answer.results[0];
     assert.equal(result?.type, 'article');
@@ -366,6 +376,63 @@ test('inline: a slow download answers with a link fallback before the query expi
     assert.equal(content.link_preview_options.url, 'https://instagram.com/p/C1');
     assert.equal(result?.description, 'Open FeedBerry to finish this download.');
     assert.equal((answers[0]?.other.button as { start_parameter: string }).start_parameter, 'inline');
+    const row = db.prepare('SELECT post_id, status, error_code FROM deliveries ORDER BY id DESC LIMIT 1').get() as { post_id: number | null; status: string; error_code: string | null };
+    assert.equal(row.post_id, null);
+    assert.equal(row.status, 'failed', 'a timed-out attempt still counts against the daily quota');
+    assert.equal(row.error_code, 'timeout');
+  } finally {
+    db.close();
+    await api.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('inline: after timeout, partial downloaded files are never uploaded', async () => {
+  const api = await fakeBotApi();
+  const dir = mkdtempSync(join(tmpdir(), 'feedberry-inline-partial-'));
+  const db = openDb(join(dir, 'bot.db'));
+  allowUser(db, 711);
+  let downloads = 0;
+  const partial: MediaEngine = {
+    async resolve() {
+      return { items: [photo(), photo()], title: 'Two slow views', artist: 'cristiano' };
+    },
+    download(_item, workDir, signal) {
+      downloads++;
+      mkdirSync(workDir, { recursive: true });
+      const path = join(workDir, `p${downloads}.jpg`);
+      copyFileSync(PHOTO, path);
+      if (downloads === 1) return Promise.resolve(path);
+      // The second transfer settles only after the deadline aborts it, leaving partial files behind.
+      return new Promise((resolve) => signal.addEventListener('abort', () => resolve(path), { once: true }));
+    },
+  };
+
+  try {
+    const cfg = cfgFor();
+    const bot = createBot({ cfg, db, apiRoot: api.apiRoot, http: noFetch, media: partial });
+    await bot.init();
+    const answers: unknown[] = [];
+    const ctx = {
+      inlineQuery: {
+        id: 'iq-partial',
+        from: { id: 711, is_bot: false, first_name: 'Tester' },
+        query: 'https://www.instagram.com/p/PARTIAL/',
+        offset: '',
+        chat_type: 'sender',
+      },
+      answerInlineQuery: async (results: unknown, other: unknown) => {
+        answers.push({ results, other });
+        return true;
+      },
+    } as unknown as Context;
+    const deps: BotDeps = { cfg, db, http: noFetch, media: partial, thumbnail: async () => null, sender: new TelegramSender(bot.api) };
+
+    await handleInlineQuery(ctx, deps, 30);
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(answers.length, 1, 'the deadline still answers once');
+    assert.equal(api.calls.filter((call) => call.method === 'sendPhoto' || call.method === 'sendMediaGroup').length, 0, 'partial files are never uploaded');
+    assert.equal(api.calls.filter((call) => call.method === 'deleteMessage').length, 0);
   } finally {
     db.close();
     await api.close();

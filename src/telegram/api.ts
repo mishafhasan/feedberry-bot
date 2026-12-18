@@ -217,6 +217,7 @@ export class TelegramSender {
   }
 
   private async deleteScratch(chatId: number, messageIds: number[]): Promise<void> {
+    // Best-effort cleanup stays off the 1 msg/s send budget; a 10-item album would stall past the inline deadline.
     await Promise.all(
       messageIds.map((messageId) =>
         this.api.deleteMessage(chatId, messageId).catch((err: unknown) => {

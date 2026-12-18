@@ -178,7 +178,10 @@ export function createBot({ cfg, db, apiRoot, http, media, thumbnail, telegraph 
   });
 
   bot.on('callback_query:data', (ctx) => handleCallback(ctx, deps));
-  bot.on('inline_query', (ctx) => handleInlineQuery(ctx, deps));
+  // Inline queries have their own deadline; detaching keeps one slow query from stalling the update loop.
+  bot.on('inline_query', (ctx) => {
+    void handleInlineQuery(ctx, deps).catch((err: unknown) => log('warn', 'inline_failed', { cause: err instanceof Error ? err.message : String(err) }));
+  });
 
   bot.catch((err) => {
     const cause = err.error instanceof Error ? err.error.message : String(err.error);
