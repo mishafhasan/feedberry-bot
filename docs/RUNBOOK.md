@@ -185,3 +185,24 @@ sources in the last 24 h. It is extra: per-post delivery is unchanged. Full beha
 
 There is no send-now button and no `/digest` command: the digest runs at its hour, and the hour can be
 changed on the settings screen at any time.
+
+## Gemini reliability rollout
+
+Verify model availability, endpoints, project ownership and shared quota scopes in AI Studio. Use
+GEMINI_ROUTES_JSON for explicitly verified routes. Its keyEnv field names a separate environment
+variable containing the credential. Scope IDs are stable within a project. Two credentials for a
+single project and shared quota must declare the same scope ID and limits. Without a manifest,
+the existing credentials share conservative text and speech budgets. Quota days use Pacific midnight.
+
+Start with DIGEST_BATCH_SIZE=1 and confirm headline delivery on a separate destination before
+increasing to 3. Compare English and Tamil results against the single-item baseline before using 5.
+Inspect /status for rolling request/token use and pending delivery parts. Use the structured
+gemini_model_fallback, digest_item_fallback, digest_part_ack_uncertain and digest_sent events to
+diagnose degraded runs. The ledger cannot observe requests made outside this bot.
+
+Keep bot.db and the digest-assets directory under the database parent when backing up an active
+delivery. The stored part plan can remove optional media if an asset is missing. A part with a
+confirmed Telegram message ID is skipped. A crash between sending and saving the acknowledgement
+can still result in one duplicate. If AI capacity or credentials need maintenance, set
+DIGEST_AI_ENABLED=false to keep configured headline digests running. Set DIGEST_AUDIO_ENABLED=false
+to disable speech independently. Preserve quota state on restart and restore.
