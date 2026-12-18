@@ -1,3 +1,5 @@
+import { expireDigestParts } from '../digest/outbox.ts';
+import { GeminiDeferred } from '../digest/gemini.ts';
 import { log } from '../obs/log.ts';
 import { alerts } from '../obs/alerts.ts';
 import { E, isCoded } from '../platform/errors.ts';
@@ -29,6 +31,11 @@ export async function runOnce(deps: WorkerDeps, now = Date.now()): Promise<boole
     await execute(deps, job, now);
     complete(deps.db, job.id);
   } catch (err) {
+    if (job.kind === 'digest' && err instanceof GeminiDeferred) {
+      reschedule(deps.db, job.id, Math.max(Date.now() + 1, err.at));
+      deps.db.prepare('UPDATE jobs SET attempts = MAX(attempts - 1, 0) WHERE id = ?').run(job.id);
+      return true;
+    }
     const cause = message(err);
     const code = isCoded(err) ? err.code : E.TG_UNKNOWN;
 
@@ -67,9 +74,10 @@ async function execute(deps: WorkerDeps, job: JobRow, now: number): Promise<void
       return;
     case 'digest':
       // ADR-029: a run pins its own window, so a retry selects the same posts.
-      await runDigest(deps, job.target_id, now);
+      await runDigest(deps, job.target_id, now, job.id);
       return;
     case 'cleanup': {
+      await expireDigestParts(deps.db, deps.db.location() ?? deps.cfg.dbPath, now);
       // §13.1 retention; the event also marks the daily run for the scheduler.
       const result = runRetention(deps.db, deps.cfg.limits.maxSourceAgeDays, now);
       recordEvent(deps.db, { level: 'info', code: 'cleanup', detail: `${result.posts} posts, ${result.events} events`, at: now });
