@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Http } from '../../src/platform/http.ts';
-import { xFullText } from '../../src/platform/x-text.ts';
+import { xFullText, xMirrorPost } from '../../src/platform/x-text.ts';
 
 const body = JSON.stringify({ tweet: { text: '  The whole note tweet, in full.  ' } });
 
@@ -35,4 +35,16 @@ test('x full text: anything else, a failure or an empty text is null', async () 
     null,
     'the caption path must never fail the download',
   );
+});
+
+test('X mirror supplies video and cover if the primary extractor has no media', async () => {
+  const video = 'https://video.twimg.com/ext_tw_video/42/pu/vid/640x360/test.mp4';
+  const poster = 'https://pbs.twimg.com/ext_tw_video_thumb/42/test.jpg';
+  const response = JSON.stringify({ tweet: { text: 'Clip', media: { all: [
+    { type: 'video', url: video, thumbnail_url: poster },
+    { type: 'video', url: 'https://untrusted.test/clip.mp4' },
+  ] } } });
+  assert.deepEqual(await xMirrorPost(httpServing(200, response), 'https://x.com/blue/status/42'), {
+    text: 'Clip', items: [{ kind: 'video', url: video, poster, picker: false }],
+  });
 });

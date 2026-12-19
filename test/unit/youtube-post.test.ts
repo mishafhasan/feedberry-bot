@@ -31,7 +31,7 @@ test('youtube: a post link yields its channel, its words and its one photo', () 
   assert.match(doc.text, /^ஈரானின்/);
   assert.equal(doc.media.length, 1, 'one photo');
   assert.match(doc.media[0] ?? '', /^https:\/\/yt3\.ggpht\.com\//);
-  assert.match(doc.media[0] ?? '', /=s1600-/, 'the original, not the 230px preview');
+  assert.match(doc.media[0] ?? '', /=s0$/, 'request the uncropped original, not a resized preview');
 });
 
 test('youtube: an album keeps every image, in post order, at full size', () => {
@@ -39,8 +39,9 @@ test('youtube: an album keeps every image, in post order, at full size', () => {
   assert.ok(doc);
   assert.equal(doc.author, 'MrBeast');
   assert.equal(doc.media.length, 2);
-  assert.match(doc.media[0] ?? '', /=s5464-/);
-  assert.match(doc.media[1] ?? '', /=s1000-/);
+  assert.match(doc.media[0] ?? '', /=s0$/);
+  assert.match(doc.media[1] ?? '', /=s0$/);
+  assert.notEqual(doc.media[0], doc.media[1], 'each original keeps its identity');
   // The link the post spells out survives as text; YouTube wraps it in a redirect only on click.
   assert.match(doc.text, /themostdangerousgames\.com/);
 });
@@ -112,7 +113,7 @@ test('youtube: a channel Posts tab yields every post, with its photo and its rou
   assert.equal(items[0]?.link, 'https://youtube.com/post/UgkxTAB_ONE', 'the permalink stage 2 fetches');
   assert.equal(items[0]?.title, 'First community post', 'the opening is the one list line; the caption de-dupes it against the summary');
   assert.equal(items[0]?.summary, 'First community post');
-  assert.deepEqual(items[0]?.media, [{ url: 'https://yt3.ggpht.com/orig=s1600', type: 'photo' }], 'the widest thumbnail is the original');
+  assert.deepEqual(items[0]?.media, [{ url: 'https://yt3.ggpht.com/orig=s0', type: 'photo' }], 'request the original image');
   assert.equal(items[0]?.publishedAt, now - 3 * 3_600_000, 'a relative "3 hours ago" becomes an ordering hint');
   assert.equal(items[1]?.publishedAt, now - 2 * 86_400_000);
   assert.deepEqual(items[1]?.media, []);

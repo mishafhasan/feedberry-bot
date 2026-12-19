@@ -172,6 +172,11 @@ test('rich: an RSS post keeps the classic layout, never rich', () => {
   assert.equal(plan.kind, 'photo');
 });
 
+test('a 35 MiB video avoids the measured rich upload request limit', () => {
+  const plan = renderPost(post('video'), 'video', [{ path: 'clip.mp4', kind: 'video', size: 35 * 1024 * 1024 }], extras);
+  assert.equal(plan.kind, 'video');
+});
+
 test('RSS: a single image over the photo upload limit uses a document plan', () => {
   const plan = renderPost(post('body'), 'photo', [{ path: 'large.jpg', kind: 'document', size: 11 * 1024 * 1024 }], { platform: 'rss' });
   assert.equal(plan.kind, 'document');

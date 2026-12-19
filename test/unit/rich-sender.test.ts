@@ -121,3 +121,28 @@ test('digest plain text fallback keeps original story links and boundaries', () 
   const html = '<h3>One</h3><p><a href="https://example.com/story?a=1&amp;b=2">Read</a></p><hr/><h3>Two</h3>';
   assert.match(plainText(html, true), /One\nRead https:\/\/example.com\/story\?a=1&b=2\n\nTwo/);
 });
+
+test('rich video parse rejection falls back to an attached video, not text alone', async () => {
+  const api = await fakeBotApi({}, { failParseOnce: true });
+  try {
+    const file = fileURLToPath(new URL('../fixtures/media/video.mp4', import.meta.url));
+    const ids = await senderFor(api.apiRoot).send({ kind: 'rich', html: '<p><a href="https://x.com/test/status/1">Source</a></p><p>Watch</p>', media: [{ id: 'm0', file, kind: 'video' }] }, target);
+    assert.equal(ids.length, 1);
+    assert.deepEqual(api.calls.map((call) => call.method), ['sendRichMessage', 'sendVideo']);
+    assert.match(String(api.last('sendVideo')?.body.caption), /https:\/\/x\.com\/test\/status\/1/);
+  } finally {
+    await api.close();
+  }
+});
+
+test('explicit rich request size rejection falls back to classic video upload', async () => {
+  const api = await fakeBotApi({}, { failRichParts: [1], failRichError: 'Request Entity Too Large', failRichStatus: 413 });
+  try {
+    const file = fileURLToPath(new URL('../fixtures/media/video.mp4', import.meta.url));
+    const ids = await senderFor(api.apiRoot).send({ kind: 'rich', html: '<p>Watch</p>', media: [{ id: 'm0', file, kind: 'video' }] }, target);
+    assert.equal(ids.length, 1);
+    assert.deepEqual(api.calls.map((call) => call.method), ['sendRichMessage', 'sendVideo']);
+  } finally {
+    await api.close();
+  }
+});

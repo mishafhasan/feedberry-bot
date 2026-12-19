@@ -54,6 +54,7 @@ interface Post {
   /** A translated extractor title, when X supplied one. */
   engineTitle?: string;
   translated?: boolean;
+  mirrorVideo?: { url: string; thumbnail_url: string };
   /** Poster the extractor states, when it states one. */
   poster?: string;
   /** A page the adapters read instead of a bare card (a YouTube community post). */
@@ -94,7 +95,7 @@ function engineOf(post: Post, calls: { downloads: string[]; sizes: number[] }): 
 
 /** The post page as the app reads it: no name, no description, no date — the engine carries those. */
 const pageHttp = (post: Post): Http => async (url) => {
-  if (url.includes('api.fxtwitter.com')) return { status: 200, url, contentType: 'application/json', body: JSON.stringify({ tweet: { text: post.title } }) };
+  if (url.includes('api.fxtwitter.com')) return { status: 200, url, contentType: 'application/json', body: JSON.stringify({ tweet: { text: post.title, ...(post.mirrorVideo && { media: { all: [{ type: 'video', ...post.mirrorVideo }] } }) } }) };
   if (post.feed !== undefined && url === post.feed.url) {
     const { itemUrl, photo, photos, publishedAt, summary } = post.feed;
     const enclosures = (photos ?? [photo]).map((each) => `<enclosure url="${each}" type="image/jpeg"/>`).join('');
@@ -520,6 +521,23 @@ const cases: Array<{ name: string; post: Post; expect: (result: Result) => void 
       assert.equal(result.media, 1, 'the post media still ships');
       assert.match(result.html, /<blockquote expandable>What’s with horror movies this year\?<\/blockquote>/);
       assert.doesNotMatch(result.html, /وش سالفة هالسنة/, 'the source-language caption is not printed beside the translation');
+    },
+  },
+  {
+    name: '(p) an X video missing from the primary extractor is recovered from the mirror',
+    post: {
+      platform: 'x',
+      link: 'https://x.com/0xCodila/status/2132553573217001862',
+      title: 'Synthetic regression clip',
+      artist: '@0xCodila',
+      publishedAt: Date.UTC(2026, 11, 18, 19, 0),
+      resolve: () => [],
+      mirrorVideo: { url: 'https://video.twimg.com/ext_tw_video/42/pu/vid/640x360/test.mp4', thumbnail_url: 'https://pbs.twimg.com/ext_tw_video_thumb/42/test.jpg' },
+    },
+    expect: (result) => {
+      assert.equal(result.media, 1, 'the mirror video is uploaded');
+      assert.equal(result.labels, 0, 'no video link is needed');
+      assert.match(result.html, /<video src="tg:\/\/video/);
     },
   },
   {

@@ -37,8 +37,8 @@ const post: PostRow = {
 /** Two clips that fit, one that does not, two photos, and the frame standing in for the big clip. */
 // The two clips stay inside the rich message's upload budget: past it the post ships as classic albums.
 const poster = (): MediaFile[] => [
-  { path: 'v1.mp4', kind: 'video', size: 16 * 1024 * 1024, url: 'https://cdn.test/v1.mp4' },
-  { path: 'v2.mp4', kind: 'video', size: 16 * 1024 * 1024, url: 'https://cdn.test/v2.mp4' },
+  { path: 'v1.mp4', kind: 'video', size: 14 * 1024 * 1024, url: 'https://cdn.test/v1.mp4' },
+  { path: 'v2.mp4', kind: 'video', size: 14 * 1024 * 1024, url: 'https://cdn.test/v2.mp4' },
   { path: 'v3.mp4', kind: 'video', size: OVER, url: BIG },
   { path: 'i1.jpg', kind: 'photo', size: 1024, url: 'https://cdn.test/i1.jpg' },
   { path: 'i2.jpg', kind: 'photo', size: 1024, url: 'https://cdn.test/i2.jpg' },
@@ -192,12 +192,10 @@ test('R15: the preview caption names the file, and the post link stays the follo
   assert.ok(plan.kind === 'thumbnail' && plan.link === 'https://x.com/Royal/status/1');
 });
 
-test('R8: a long clip that fits still links the post, because the file is playable at the source', () => {
+test('a long clip that fits is uploaded regardless of duration', () => {
   const plan = renderVideo({ path: 'v.mp4', kind: 'video', size: 1024, url: BIG }, 'body', { durationSec: 250, thumbnail: null, link: 'https://x.com/Royal/status/1' });
 
-  assert.equal(plan.kind, 'link_only');
-  assert.ok(plan.kind === 'link_only' && plan.text.endsWith('https://x.com/Royal/status/1'));
-  assert.doesNotMatch(plan.kind === 'link_only' ? plan.text : '', /🎬/);
+  assert.deepEqual(plan, { kind: 'video', file: 'v.mp4', caption: 'body' });
 });
 
 test('R15: two oversized clips get their own numbers', () => {

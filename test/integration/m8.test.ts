@@ -231,7 +231,7 @@ async function deliverWithoutExtractor(
   }
 }
 
-test('M8: an Instagram or Facebook post the extractor walls still ships the photos its feed carries', async () => {
+test('M8: a walled Instagram, Facebook or X post still ships an available feed image', async () => {
   const photo: FeedMedia = { url: 'https://cdn.example.test/C4.jpg', type: 'photo' };
 
   const instagram = await deliverWithoutExtractor('instagram', [photo]);
@@ -243,7 +243,11 @@ test('M8: an Instagram or Facebook post the extractor walls still ships the phot
   assert.equal(facebook.media, 1);
 
   const x = await deliverWithoutExtractor('x', [photo]);
-  assert.equal(x.media, 0, 'elsewhere a feed photo is only a clip\'s thumbnail and stays dropped (R14)');
+  assert.equal(x.media, 1, 'X uses the available feed image as a preview when no clip can be extracted');
+  assert.match(x.html, /tg:\/\/photo\?id=m0/);
+
+  const tiktok = await deliverWithoutExtractor('tiktok', [photo]);
+  assert.equal(tiktok.media, 0, 'other platforms retain the existing extraction policy');
 });
 
 test('M8: a failed Instagram photo send records one media_degraded event', async () => {

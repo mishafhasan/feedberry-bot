@@ -117,7 +117,7 @@ test('stage 5: when every rung is too big the 1080 URL is the link', async () =>
   try {
     const files = await prepareMedia(engine, [item(URL_1080)], dir, options({ ladderUrl: POST }));
 
-    assert.deepEqual(asked, ['720', '480'], 'both lower rungs were tried; rung one was the caller\'s resolve');
+    assert.deepEqual(asked, ['720', '480', '360', '240'], 'all lower rungs were tried; rung one was the caller\'s resolve');
     assert.deepEqual(downloads, [], 'and none was pulled');
     assert.equal(files[0]?.path, '');
     assert.equal(files[0]?.url, URL_1080, 'the best quality the post offers is what the reader can open');
@@ -205,6 +205,62 @@ test('stage 5: a failed download is a link, not a lost post', async () => {
     assert.equal(files.length, 1);
     assert.equal(files[0]?.path, '');
     assert.equal(files[0]?.url, URL_1080);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('stage 5: a failed rendition does not prevent a smaller valid video from uploading', async () => {
+  const dir = work();
+  const { engine } = engineOf([{ quality: '1080', url: URL_1080, size: 40 * MB }, { quality: '720', url: URL_720, size: 20 * MB }], { fail: URL_1080 });
+  try {
+    const [file] = await prepareMedia(engine, [item(URL_1080)], dir, options({ ladderUrl: POST }));
+    assert.equal(file?.url, URL_720);
+    assert.notEqual(file?.path, '');
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('stage 5: a transient single-rendition failure gets another attempt', async () => {
+  const dir = work();
+  const { engine } = engineOf([{ quality: '1080', url: URL_1080, size: 10 * MB }]);
+  const download = engine.download;
+  let attempts = 0;
+  engine.download = async (...args) => {
+    if (++attempts === 1) throw new Coded(E.NO_MEDIA, 'temporary connection reset');
+    return download(...args);
+  };
+  try {
+    const [file] = await prepareMedia(engine, [item(URL_1080)], dir, options());
+    assert.notEqual(file?.path, '');
+    assert.equal(attempts, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('stage 5: existing stored YouTube crop URLs download the original variant', async () => {
+  const dir = work();
+  const { engine, downloads } = engineOf([]);
+  try {
+    const url = 'https://yt3.ggpht.com/community=s1000-c-fcrop64=1,00002000ffffdfff-rw-nd-v1';
+    await prepareMedia(engine, [{ kind: 'photo', url, picker: false }], dir, options());
+    assert.deepEqual(downloads, ['https://yt3.ggpht.com/community=s0']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('a dead extractor poster falls back to a usable page image', async () => {
+  const dir = work();
+  const dead = 'https://cdn.test/dead.jpg';
+  const fallback = 'https://cdn.test/page.jpg';
+  const { engine } = engineOf([{ quality: '1080', url: URL_1080, size: OVER }], { fail: dead });
+  try {
+    const files = await prepareMedia(engine, [item(URL_1080, { poster: dead })], dir, { ...options(), poster: async () => fallback });
+    assert.equal(files[1]?.url, fallback);
+    assert.equal(files[1]?.kind, 'photo');
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
@@ -622,6 +678,23 @@ test('stage 5: the RSS album keeps the bytes it needs for a stand-in frame', asy
 
     assert.deepEqual(downloads, [URL_1080], 'ADR-022 still trades one download for a frame');
     assert.ok(files[0] !== undefined && files[0].path !== '' && existsSync(files[0].path));
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('stage 5: a 360p fallback fits when 480p is still too big', async () => {
+  const dir = work();
+  const { engine, downloads } = engineOf([
+    { quality: '1080', url: URL_1080, size: OVER },
+    { quality: '720', url: URL_720, size: OVER },
+    { quality: '480', url: URL_480, size: OVER },
+    { quality: '360', url: 'https://cdn.test/360.mp4', size: 20 * MB },
+  ]);
+  try {
+    const files = await prepareMedia(engine, [item(URL_1080)], dir, options({ ladderUrl: POST }));
+    assert.deepEqual(downloads, ['https://cdn.test/360.mp4']);
+    assert.notEqual(files[0]?.path, '');
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }

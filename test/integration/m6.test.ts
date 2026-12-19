@@ -1,6 +1,6 @@
 /**
- * M6 verification (IMPLEMENTATION_PLAN §4 M6): the 3-minute rule and the 50 MB wall.
- * A 2-minute clip uploads, a 4-minute clip arrives as a thumbnail plus a link, and a clip over
+ * M6 verification (IMPLEMENTATION_PLAN §4 M6): the upload size wall and fallback previews.
+ * Both a 2-minute and a 4-minute clip upload, while a clip over
  * 50 MB never starts an upload at all (the fixture is a sparse file, not a 61 MB blob in git).
  */
 import assert from 'node:assert/strict';
@@ -58,6 +58,7 @@ const engine: MediaEngine = {
       closeSync(fd);
       return path;
     }
+    if (item === MEDIA['https://blog.example.test/video-poster']) throw new Error('CDN unavailable');
     copyFileSync(VIDEO, path);
     return path;
   },
@@ -77,7 +78,7 @@ const http: Http = async (url) => {
   throw new Error(`no feed fetch expected in M6, got ${url}`);
 };
 
-test('M6: 2-minute video uploads, 4-minute and 51 MB videos become thumbnail + link', async () => {
+test('M6: videos under 50 MB upload regardless of duration; failed or oversized clips have previews', async () => {
   const api = await fakeBotApi();
   const dir = mkdtempSync(join(tmpdir(), 'feedberry-m6-'));
   const cfg = parseConfig({ BOT_TOKEN: TOKEN, ADMIN_CHAT_ID: '1', RSSHUB_BASE: 'http://rsshub.test' });
@@ -123,18 +124,18 @@ test('M6: 2-minute video uploads, 4-minute and 51 MB videos become thumbnail + l
     assert.equal(result.failed, 0);
 
     const videos = api.calls.filter((c) => c.method === 'sendVideo');
-    assert.equal(videos.length, 1, 'only the 2-minute clip is uploaded (R6)');
+    assert.equal(videos.length, 2, 'both fitting clips are uploaded');
 
     const photos = api.calls.filter((c) => c.method === 'sendPhoto');
-    assert.equal(photos.length, 3, 'the 4-minute, 51 MB and poster clips arrive as previews (R7/R8)');
+    assert.equal(photos.length, 2, 'oversized and unavailable clips arrive as previews');
     assert.ok(
       photos.some((call) => call.body.photo === 'https://cdn.test/poster.jpg'),
       'the platform poster is sent by URL, no frame grab needed',
     );
-    assert.equal(thumbCalls, 2, 'ffmpeg runs only where the feed had no poster');
+    assert.equal(thumbCalls, 1, 'ffmpeg runs only on the local oversized clip');
 
-    const links = api.calls.filter((c) => c.method === 'sendMessage' && /blog\.example\.test\/video-(4m10|61mb|poster)$/.test(String(c.body.text)));
-    assert.equal(links.length, 3, 'each preview is followed by its source link');
+    const links = api.calls.filter((c) => c.method === 'sendMessage' && /blog\.example\.test\/video-(61mb|poster)$/.test(String(c.body.text)));
+    assert.equal(links.length, 2, 'each preview is followed by its source link');
 
     // A preview caption carries the same source header as an uploaded video.
     const previewCaption = String(photos[0]?.body.caption ?? '');

@@ -56,6 +56,15 @@ test('a size probe reads the total of a ranged answer before the plain length', 
   assert.equal(bytesFrom(new Headers({ 'content-range': 'bytes 0-0/*' })), null);
 });
 
+test('a size probe ignores error responses and incomplete Content-Range totals', async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  globalThis.fetch = async () => new Response('error', { status: 403, headers: { 'content-length': String(60 * 1024 * 1024) } });
+  assert.equal(await cobaltEngine.size!(video, mediaSignal(1000)), null);
+  globalThis.fetch = async () => new Response('a', { status: 206, headers: { 'content-range': 'bytes 0-0/*', 'content-length': '1' } });
+  assert.equal(await cobaltEngine.size!(video, mediaSignal(1000)), null);
+});
+
 test('the adapter keeps a translated words-only X post instead of treating it as no media', async (t) => {
   const realFetch = globalThis.fetch;
   const tweet = {
