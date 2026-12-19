@@ -13,7 +13,6 @@ import type { TelegraphClient } from '../article/telegraph.ts';
 import type { Gemini } from '../digest/gemini.ts';
 import type { AudioEncoder } from '../digest/audio.ts';
 import type { MediaEngine, MediaItem } from '../media/media-engine.ts';
-import { probeDuration } from '../media/video-probe.ts';
 import { standInFrames, type Thumbnailer } from '../media/thumbnail.ts';
 import { E, isCoded } from '../platform/errors.ts';
 import { allowsContent, parseContentTypes, youtubeKindOf } from '../platform/content-types.ts';
@@ -22,6 +21,7 @@ import { fetchThreadsThread, threadText } from '../platform/feed/threads.ts';
 import { youtubePoster } from '../platform/feed/youtube-post.ts';
 import type { Http } from '../platform/http.ts';
 import { pageMeta, pageText } from '../platform/page-text.ts';
+import { xMirrorPost } from '../platform/x-text.ts';
 import type { SourceRef } from '../platform/registry.ts';
 import { payloadOf, type MediaFile, type MessagePlan } from '../render/message-plan.ts';
 import type { TelegramSender } from '../telegram/api.ts';
@@ -34,7 +34,7 @@ import { unseenItems, uniqueItems } from './dedupe.ts';
 import { ladderFor, prepareMedia, resolveWithRetry, withPosters, type MediaFailure } from './prepare-media.ts';
 import { renderPost, type RenderExtras } from './render-post.ts';
 import { pageOfPost, withReadMore } from './read-more.ts';
-import { LONG_VIDEO_SEC, MAX_UPLOAD_BYTES } from '../render/video.ts';
+import { unsendable } from '../render/video.ts';
 import { deliver } from './deliver-post.ts';
 import { recordDelivery, recordFailure, recordSuccess } from './record-delivery.ts';
 import { cleanupWorkDir, workDirFor } from './cleanup.ts';
@@ -274,6 +274,11 @@ async function planForDelivery(deps: RunDeps, post: NonNullable<ReturnType<typeo
     // The feed often ships an empty title; the engine fetched one anyway, so keep it.
     engineTitle = resolved?.title?.trim() || null;
     engineTranslated = resolved?.translated === true;
+    if (platform === 'x' && items.length === 0) {
+      const mirror = await xMirrorPost(deps.http, post.url);
+      items = mirror?.items ?? [];
+      engineTitle ??= mirror?.text ?? null;
+    }
   }
   // A community post has no extractor, and a listed platform's wall can hand the extractor a single
   // `og:image` where the feed carries the album: the feed wins only when it has more (ADR-032).
@@ -291,10 +296,14 @@ async function planForDelivery(deps: RunDeps, post: NonNullable<ReturnType<typeo
   const titleFallback = engineTitle ?? (hasFeedText || !post.url ? null : await pageText(deps.http, post.url));
   const translatedText = platform === 'x' && engineTranslated ? engineTitle : null;
   const renderExtras: RenderExtras = { platform, sourceTitle, titleFallback, tz, ...(translatedText ? { translatedText } : {}) };
-  const posterOf = async (): Promise<string | null> => (post.url === null ? null : (await pageMeta(deps.http, post.url)).image);
+  const posterOf = async (): Promise<string | null> => {
+    if (platform === 'rss' && fromFeed[0]) return fromFeed[0].url;
+    const pageImage = post.url === null ? null : (await pageMeta(deps.http, post.url)).image;
+    return pageImage ?? fromFeed[0]?.url ?? null;
+  };
   if (items.length === 0) {
     // Instagram's post card is its own picture; the schedule may use it after a feed with no media.
-    const pagePhoto = platform === 'instagram'
+    const pagePhoto = platform === 'instagram' || (platform === 'x' && fromFeed.length > 0)
       ? await prepareMedia(deps.media, [], dir, { maxMb: deps.cfg.limits.maxDownloadMb, poster: posterOf, posterIsPostMedia: true })
       : [];
     const linked = await withPosters(deps.media, videoLinks, dir, { poster: posterOf });
@@ -318,11 +327,10 @@ async function planForDelivery(deps: RunDeps, post: NonNullable<ReturnType<typeo
     return renderPost(post, 'link_only', videoLinks, renderExtras);
   }
 
-  // ADR-023: a non-RSS post ships as one rich message — the duration rule and stand-in frames below
-  // are the RSS/blog album layout, and a frame must never leak into the rich slideshow.
+  // ADR-023: a non-RSS post ships as one rich message when it fits; RSS uses stand-in frames.
   if (platform !== 'rss') {
     // A community post's linked clip is built outside stage 5, so its poster is added here.
-    const linked = await withPosters(deps.media, [...files, ...videoLinks], dir, { poster: posterOf });
+    const linked = videoLinks.length === 0 ? [] : await withPosters(deps.media, [...files, ...videoLinks], dir, { poster: posterOf });
     return renderPost(post, kind, [...files, ...videoLinks, ...linked], renderExtras);
   }
 
@@ -335,17 +343,12 @@ async function planForDelivery(deps: RunDeps, post: NonNullable<ReturnType<typeo
   const video = files[0];
   if (!video) return renderPost(post, 'link_only', [], renderExtras);
 
-  // §8.6: ffprobe, then the feed's hint, then unknown (R9 keeps the size rule).
-  const durationSec = (video.path === '' ? null : await probeDuration(video.path)) ?? items[0]?.durationSec ?? null;
-
-  // Only a clip that cannot be uploaded needs a preview; anything else stays a plain video.
-  const needsPreview = video.size > MAX_UPLOAD_BYTES || (durationSec !== null && durationSec >= LONG_VIDEO_SEC);
-  if (!needsPreview) return renderPost(post, kind, files, { ...renderExtras, durationSec });
+  if (!unsendable(video)) return renderPost(post, kind, files, renderExtras);
 
   // The platform poster the feed already carries beats a frame grab; ffmpeg is the fallback.
-  const poster = payload.media.find((item) => item.type === 'photo')?.url ?? null;
-  const thumbnail = poster ?? (await deps.thumbnail(video.path, dir));
-  return renderPost(post, kind, files, { ...renderExtras, durationSec, thumbnail, thumbnailRemote: poster !== null });
+  const poster = video.poster ?? items[0]?.poster ?? await posterOf();
+  const thumbnail = poster ?? (video.path === '' ? null : await deps.thumbnail(video.path, dir));
+  return renderPost(post, kind, files, { ...renderExtras, thumbnail, thumbnailRemote: poster !== null });
 }
 
 /**

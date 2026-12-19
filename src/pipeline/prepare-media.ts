@@ -3,6 +3,7 @@ import type { MediaEngine, MediaItem, ResolvedMedia } from '../media/media-engin
 import { probeDimensions, repairPhoto, telegramPhotoFits } from '../media/video-probe.ts';
 import { log } from '../obs/log.ts';
 import { Coded, E, isCoded } from '../platform/errors.ts';
+import { originalYouTubeImageUrl } from '../platform/feed/youtube-post.ts';
 import type { MediaFile } from '../render/message-plan.ts';
 import { MAX_PHOTO_BYTES, MAX_UPLOAD_BYTES, overCeiling } from '../render/video.ts';
 
@@ -33,7 +34,7 @@ export interface PrepareOptions {
 }
 
 /** The quality ladder of X and YouTube; the caller's item is already the top rung. */
-const RUNGS = ['1080', '720', '480'] as const;
+const RUNGS = ['1080', '720', '480', '360', '240'] as const;
 
 /**
  * The post link stage 5 may resolve again at a lower rung. Only these platforms publish several
@@ -103,7 +104,7 @@ export async function prepareMedia(engine: MediaEngine, items: MediaItem[], dir:
     if (options.signal?.aborted) break;
     const itemOptions: OperationOptions = { ...options, signal: operationSignal(options.signal) };
     try {
-      files.push(item.kind === 'video' ? await videoFile(engine, item, index, dir, itemOptions) : await saved(engine, item, dir, itemOptions));
+      files.push(item.kind === 'video' ? await videoFile(engine, item, index, dir, options) : await saved(engine, item, dir, itemOptions));
     } catch (err) {
       // A big file is the one most likely to time out mid-transfer, and cobalt reports that as
       // "no media". Keep the post: the video links from the caption, the rest of it still ships.
@@ -153,11 +154,17 @@ export async function withPosters(
 ): Promise<MediaFile[]> {
   const linked = files.filter((file) => file.kind === 'video' && file.path === '');
   if (linked.length === 0 || options.keepOversizedVideo === true || options.signal?.aborted) return [];
-  const poster = linked.map((file) => file.poster).find((url) => url !== undefined) ?? (await options.poster?.() ?? null);
-  // The post may already upload this very picture; twice would look like a broken gallery.
-  if (poster === null || files.some((file) => file.url === poster)) return [];
-  const photo = await posterFile(engine, poster, dir, operationSignal(options.signal));
-  return photo === null ? [] : [photo];
+  const candidates = new Set(linked.flatMap((file) => file.poster ? [file.poster] : []));
+  for (const poster of candidates) {
+    if (files.some((file) => file.url === poster && file.path !== '')) return [];
+    const photo = await posterFile(engine, poster, dir, operationSignal(options.signal));
+    if (photo !== null && !overCeiling(photo)) return [photo];
+    if (options.signal?.aborted) return [];
+  }
+  const fallback = await options.poster?.() ?? null;
+  if (fallback === null || candidates.has(fallback) || files.some((file) => file.url === fallback && file.path !== '')) return [];
+  const photo = await posterFile(engine, fallback, dir, operationSignal(options.signal));
+  return photo === null || overCeiling(photo) ? [] : [photo];
 }
 
 /** The poster as an uploadable photo; a dead image URL never costs the post. */
@@ -174,6 +181,7 @@ async function posterFile(engine: MediaEngine, url: string, dir: string, signal:
 
 /** Every other kind: pull it and report what landed. */
 async function saved(engine: MediaEngine, item: MediaItem, dir: string, options: OperationOptions): Promise<MediaFile> {
+  if (item.kind === 'photo') item = { ...item, url: originalYouTubeImageUrl(item.url) };
   const path = await engine.download(item, dir, options.signal);
   const size = (await stat(path)).size;
   if (item.kind !== 'photo') return { path, kind: item.kind, size, url: item.url };
@@ -208,20 +216,41 @@ async function preparePhoto(path: string, size: number, url: string, signal: Abo
  * quality the post offers: rung one's URL, or the post itself when the file is two tracks and so no
  * single URL plays.
  */
-async function videoFile(engine: MediaEngine, first: MediaItem, index: number, dir: string, options: OperationOptions): Promise<MediaFile> {
+async function videoFile(engine: MediaEngine, first: MediaItem, index: number, dir: string, options: PrepareOptions): Promise<MediaFile> {
   const url = options.ladderUrl;
   // Rung one is the resolve the caller already paid for; only the rungs below it cost another.
   const rungs: Array<string | null> = url === undefined ? [null] : [null, ...RUNGS.slice(1)];
-  const tried: string[] = [];
+  const rejected = new Set<string>();
+  let lastError: unknown;
+  let poster = first.poster;
   for (const quality of rungs) {
-    const item = quality === null || url === undefined ? first : await lowerRung(engine, url, quality, index, options.signal);
-    // A host that answers every rung with the same file costs one probe, and the rung below still counts.
-    if (item === null || tried.includes(item.url)) continue;
-    tried.push(item.url);
-    const file = await fitting(engine, item, dir, options);
-    if (file !== null) return file;
+    if (options.signal?.aborted) break;
+    const extraction = mediaSignal(EXTRACT_BUDGET_MS);
+    const item = quality === null || url === undefined ? first : await lowerRung(engine, url, quality, index, options.signal === undefined ? extraction : AbortSignal.any([options.signal, extraction]));
+    if (item === null) continue;
+    poster ??= item.poster;
+    const key = JSON.stringify([item.url, item.audio]);
+    if (rejected.has(key)) continue;
+    // A failing CDN request must not discard the remaining renditions. A single-variant clip gets
+    // one extra transfer attempt; a multi-rendition clip can refresh its URL on the next resolve.
+    for (let attempt = 0; attempt < (url === undefined ? 2 : 1); attempt++) {
+      if (options.signal?.aborted) break;
+      try {
+        const file = await fitting(engine, item, dir, { ...options, signal: operationSignal(options.signal) });
+        if (file !== null) return { ...file, ...(poster === undefined ? {} : { poster }) };
+        rejected.add(key);
+        break;
+      } catch (err) {
+        lastError = err;
+        log('warn', 'video_rendition_failed', { index, quality: quality ?? 'initial', attempt: attempt + 1, cause: err instanceof Error ? err.message : String(err) });
+        if (isCoded(err) && (err.code === E.COOKIE_REQUIRED || err.code === E.RATE_LIMIT || err.code === E.MEDIA_GONE)) break;
+      }
+    }
   }
-  return { path: '', kind: 'video', size: 0, url: first.url, ...(first.poster !== undefined && { poster: first.poster }) };
+  if (lastError !== undefined && !options.signal?.aborted) {
+    options.onFailure?.({ index, kind: 'video', url: first.url, cause: lastError instanceof Error ? lastError.message : String(lastError) });
+  }
+  return { path: '', kind: 'video', size: 0, url: first.url, ...(poster !== undefined && { poster }) };
 }
 
 /** The clip on disk when it fits, null when it does not — the next rung may still. */

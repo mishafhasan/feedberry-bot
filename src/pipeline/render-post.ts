@@ -76,7 +76,7 @@ export function renderArticle(article: Article, ivUrl: string, header: string): 
  * What a rich message cannot carry: a request body past ~32 MB (measured: a 19-photo, 33 MB body
  * answered 413). A file does ride it, as a `tg-document` block of its own.
  */
-export const RICH_UPLOAD_BYTES = 40 * 1024 * 1024;
+export const RICH_UPLOAD_BYTES = 30 * 1024 * 1024;
 
 const overRichBudget = (files: MediaFile[]): boolean =>
   files.filter((file) => !unsendable(file)).reduce((sum, file) => sum + file.size, 0) > RICH_UPLOAD_BYTES;
