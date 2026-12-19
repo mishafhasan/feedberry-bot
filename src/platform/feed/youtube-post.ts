@@ -196,7 +196,20 @@ export function youtubePoster(url: string): string | null {
   return id === undefined ? null : `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
 }
 
-/** Thumbnails run smallest first; the original is the widest one that still carries a URL. */
+/** The CDN can crop even its largest thumbnail. Request the underlying uncropped image. */
+export function originalYouTubeImageUrl(value: string): string {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' || !['yt3.ggpht.com', 'yt3.googleusercontent.com'].includes(url.hostname)) return value;
+    if (!/=[sw]\d+(?:[-=].*)?$/.test(url.pathname)) return value;
+    url.pathname = url.pathname.replace(/=[sw]\d+(?:[-=].*)?$/, '=s0');
+    return url.href;
+  } catch {
+    return value;
+  }
+}
+
+/** Select the largest available thumbnail as the source identity, not the crop to download. */
 function largest(image: RawImage | null | undefined): string | null {
   const thumbs = image?.thumbnails;
   if (!Array.isArray(thumbs)) return null;
@@ -211,7 +224,7 @@ function largest(image: RawImage | null | undefined): string | null {
     best = url.startsWith('//') ? `https:${url}` : url;
     bestArea = size;
   }
-  return best;
+  return best === null ? null : originalYouTubeImageUrl(best);
 }
 
 const area = (thumb: RawThumb): number => (thumb.width ?? 0) * (thumb.height ?? 0);
