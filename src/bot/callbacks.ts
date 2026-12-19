@@ -20,7 +20,7 @@ import { classifyLink, detectSource, isWebsitePage, linksIn, profileFromAuthor, 
 import { pinOwner } from '../platform/pinterest-pin.ts';
 import { pageMeta } from '../platform/page-text.ts';
 import { youtubeChannelOf } from '../platform/youtube-channel.ts';
-import { xFullText } from '../platform/x-text.ts';
+import { xMirrorPost } from '../platform/x-text.ts';
 import { resolveProfile } from '../pipeline/resolve-source.ts';
 import { fetchPageSource, fetchSourceFeed } from '../pipeline/fetch-feed.ts';
 import { addSource, assertWithinSourceLimit } from '../pipeline/dedupe.ts';
@@ -1173,7 +1173,10 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
         // The post's own item in the account's feed is read only when it can add something: a date the
         // page and the engine both lack, or the media a walled extractor could not hand over (ADR-030).
         const resolvedAt = resolved?.publishedAt ?? null;
-        const resolvedItems = resolved?.items ?? [];
+        const mirror = ref.platform === 'x' && (resolved?.translated !== true || !resolved.items.length)
+          ? await xMirrorPost(deps.http, ref.canonicalUrl) : null;
+        const primaryItems = resolved?.items ?? [];
+        const resolvedItems = primaryItems.length === 0 ? mirror?.items ?? [] : primaryItems;
         const missingMedia = resolvedItems.length === 0;
         // A listed platform's extractor answers at most one `og:image` where the feed has the album,
         // so its feed is worth the request whenever it could add a picture (ADR-032).
@@ -1183,7 +1186,7 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
           : await feedItemOf(deps, ref, engineAuthor ?? (owner === null ? null : nameOf(owner)));
         // RSSHub keeps the caption's paragraphs; the page card also embeds it, with the same breaks.
         const translatedText = ref.platform === 'x' && resolved?.translated === true ? engineText : null;
-        const text = translatedText ?? (ref.platform === 'x' ? await xFullText(deps.http, ref.canonicalUrl) : null) ?? engineText ?? own?.item.summary ?? (ref.platform === 'instagram' ? meta.caption : null) ?? meta.text;
+        const text = translatedText ?? mirror?.text ?? engineText ?? own?.item.summary ?? (ref.platform === 'instagram' ? meta.caption : null) ?? meta.text;
         // The feed's own photos are the media when the extractor is walled or thin, exactly as the
         // schedule decides it; a clip the extractor did find is never replaced (R14).
         const fromFeed = MEDIA_FROM_FEED.has(ref.platform) ? feedPhotos(own?.item.media ?? []) : [];
@@ -1205,9 +1208,9 @@ async function runDownload(ctx: Context, deps: BotDeps, userId: number, link: st
           maxMb: deps.cfg.limits.maxDownloadMb,
           ladderUrl: ladderFor(ref.platform, ref.canonicalUrl),
           // The page was already read for its name and date: its poster is free (ADR-027).
-          poster: async () => meta.image,
+          poster: async () => meta.image ?? feedPhotos(own?.item.media ?? [])[0]?.url ?? null,
           // Instagram's post card is the post's own picture, even when RSSHub times out (ADR-031).
-          posterIsPostMedia: ref.platform === 'instagram',
+          posterIsPostMedia: ref.platform === 'instagram' || (ref.platform === 'x' && feedPhotos(own?.item.media ?? []).length > 0),
         });
         // ADR-023: one rich message carries the whole post; a video too big to upload keeps its link.
         plan = renderDownload(files, { title: text, artist: source, publishedAt, platform: ref.platform, tz: user.tz }, ref.canonicalUrl);

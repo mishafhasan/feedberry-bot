@@ -126,7 +126,9 @@ export function downloadInput(item: MediaItem): EngineResult {
 
 /** The total a media host will send: a ranged answer names it, a plain one only calls it length. */
 export function bytesFrom(headers: { get(name: string): string | null }): number | null {
-  const range = /^bytes \d+-\d+\/(\d+)$/.exec(headers.get('content-range') ?? '');
+  const rangeHeader = headers.get('content-range');
+  const range = /^bytes \d+-\d+\/(\d+)$/.exec(rangeHeader ?? '');
+  if (rangeHeader !== null && range === null) return null;
   const total = Number(range?.[1] ?? headers.get('content-length') ?? '');
   return Number.isFinite(total) && total > 0 ? total : null;
 }
@@ -139,6 +141,8 @@ async function remoteBytes(url: string, headers: Record<string, string> | undefi
   try {
     const res = await fetch(url, { headers: { ...headers, range: 'bytes=0-0' }, signal });
     await res.body?.cancel();
+    if (res.status !== 200 && res.status !== 206) return null;
+    if (res.status === 206 && res.headers.get('content-range') === null) return null;
     return bytesFrom(res.headers);
   } catch {
     return null;
