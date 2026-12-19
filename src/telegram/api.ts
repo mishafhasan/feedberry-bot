@@ -4,7 +4,7 @@ import { log } from '../obs/log.ts';
 import { Coded, E, isCoded } from '../platform/errors.ts';
 import { ALBUM_MAX } from '../render/albums.ts';
 import { splitMessage } from '../render/caption.ts';
-import type { MediaKind, MessagePlan } from '../render/message-plan.ts';
+import { esc, type MediaKind, type MessagePlan } from '../render/message-plan.ts';
 import { RateLimiter, sharedLimiter } from './ratelimit.ts';
 import { moreToken, rememberMore, type MorePayload } from './more.ts';
 import type { Target } from './target.ts';
@@ -108,8 +108,21 @@ export class TelegramSender {
       const message = await this.run(target, 1, () => this.api.sendRichMessage(target.chatId, rich, { message_thread_id: target.messageThreadId ?? undefined }));
       return [message.message_id];
     } catch (err) {
-      // §8.2 rule 5: a post that cannot be parsed is resent as plain text, never dropped.
-      if (!isCoded(err) || err.code !== E.TG_PARSE) throw err;
+      const parseFailed = isCoded(err) && err.code === E.TG_PARSE;
+      const tooLarge = err instanceof GrammyError && err.error_code === 413;
+      // An explicit rejection means no message arrived. Preserve the downloaded media using
+      // classic uploads instead of treating a rich formatting failure as a text-only post.
+      if (!preservePlainLinks && media.length > 0 && (parseFailed || tooLarge)) {
+        log('warn', 'tg_rich_media_fallback', { chat: target.chatId, reason: parseFailed ? 'parse' : 'size' });
+        const caption = esc(plainText(html, true).trim());
+        if (media.every((item) => item.kind === 'photo' || item.kind === 'video' || item.kind === 'document')) {
+          return this.sendAlbum(target, media as Array<{ file: string; kind: 'photo' | 'video' | 'document' }>, caption);
+        }
+        const ids: number[] = [];
+        for (const [index, item] of media.entries()) ids.push(...await this.sendSingle(target, item.kind, item.file, index === 0 ? caption : ''));
+        return ids;
+      }
+      if (!parseFailed) throw err;
       log('warn', 'tg_parse_fallback', { chat: target.chatId });
       return this.sendParts(target, plainText(html, preservePlainLinks), false);
     }
